@@ -6,21 +6,203 @@ format: html
 ```{r}
 library(tidyverse)
 
-dsny_data <- read_csv("data/sq5_test/DSNY_Monthly_Tonnage_Data_20260930.csv")
+dsny_data <- read_csv("data/sq5_test/DSNY_Monthly_Tonnage_Data_20260930.csv", show_col_types = FALSE)
 
+glimpse(dsny_data)
+```
 
-head(dsny_data)
+```{r}
+dsny_data |>
+  summarise(
+    across(
+      everything(),
+      ~ sum(is.na(.x))
+    )
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "missing_count"
+  ) |>
+  mutate(
+    missing_percent = round(
+      missing_count / nrow(dsny_data) * 100,
+      2
+    )
+  ) |>
+  arrange(desc(missing_percent))
 ```
 ```{r}
-dsny_data <- dsny_data |>
+dsny_data |>
   mutate(
     MONTH = as.Date(
-      paste0(gsub(" / ", "-", MONTH), "-01")
+      paste0(
+        str_replace(MONTH, " / ", "-"),
+        "-01"
+      )
     )
+  ) |>
+  summarise(
+    first_month = min(MONTH),
+    last_month = max(MONTH),
+    distinct_months = n_distinct(MONTH),
+    missing_mgp = sum(is.na(MGPTONSCOLLECTED)),
+    total_rows = n()
   )
+```
+```{r}
+mgp_monthly <- dsny_data |>
+  mutate(
+    MONTH = as.Date(
+      paste0(str_replace(MONTH, " / ", "-"), "-01")
+    )
+  ) |>
+  group_by(MONTH, BOROUGH) |>
+  summarise(
+    mgp_tons = sum(MGPTONSCOLLECTED, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(
+  mgp_monthly,
+  aes(x = MONTH, y = mgp_tons, color = BOROUGH)
+) +
+  geom_line(linewidth = 0.7) +
+  labs(
+    title = "Monthly MGP Recycling Collection by NYC Borough",
+    subtitle = "January 1990 to August 2026",
+    x = "Month",
+    y = "MGP collected (tons)",
+    color = "Borough"
+  ) +
+  theme_minimal()
+```
+```{r}
+mgp_heatmap <- dsny_data |>
+  mutate(
+    MONTH = as.Date(
+      paste0(str_replace(MONTH, " / ", "-"), "-01")
+    )
+  ) |>
+  filter(
+    MONTH >= as.Date("2012-06-01"),
+    MONTH <= as.Date("2026-08-01")
+  ) |>
+  group_by(BOROUGH) |>
+  summarise(
+    mgp_tons = if (all(is.na(MGPTONSCOLLECTED))) {
+      NA_real_
+    } else {
+      sum(MGPTONSCOLLECTED, na.rm = TRUE)
+    },
+    .groups = "drop"
+  )
+
+ggplot(
+  mgp_heatmap,
+  aes(x = "June 2012–August 2026", y = BOROUGH, fill = mgp_tons)
+) +
+  geom_tile() +
+  geom_text(
+    aes(label = scales::comma(round(mgp_tons, 0))),
+    color = "black"
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    na.value = "grey90",
+    name = "MGP tons"
+  ) +
+  labs(
+    title = "NYC MGP Recycling Collection by Borough",
+    subtitle = "Cumulative metal, glass, and plastic tonnage, June 2012–August 2026",
+    x = NULL,
+    y = "Borough",
+    fill = "Total tons"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank()
+  )
+```
+```{r}
+public_recycling_bins <- read_csv("data/sq5_test/Public_Recycling_Bins_20261021.csv", show_col_types = FALSE)
+glimpse(public_recycling_bins)
 ```
 
 
 ```{r}
-range(dsny_data$MONTH, na.rm = TRUE)
+bins_by_borough <- public_recycling_bins |>
+  group_by(`DSNY Zone`) |>
+  summarise(
+    mgp_bins = sum(`MGP Bins`, na.rm = TRUE),
+    paper_bins = sum(`Paper Bins`, na.rm = TRUE),
+    total_locations = n(),
+    .groups = "drop"
+  )
+
+bins_by_borough
+```
+
+```{r}
+mgp_bins_heatmap <- public_recycling_bins |>
+  mutate(
+    `MGP Bins` = as.numeric(`MGP Bins`),
+    BOROUGH = recode(
+      `DSNY Zone`,
+      "MAN" = "Manhattan",
+      "BX"  = "Bronx",
+      "BKN" = "Brooklyn",
+      "BKS" = "Brooklyn",
+      "QE"  = "Queens",
+      "QW"  = "Queens",
+      "SI"  = "Staten Island"
+    )
+  ) |>
+  group_by(BOROUGH) |>
+  summarise(
+    mgp_bins = sum(`MGP Bins`, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(
+  mgp_bins_heatmap,
+  aes(x = "August 2026 snapshot", y = BOROUGH, fill = mgp_bins)
+) +
+  geom_tile() +
+  geom_text(
+    aes(label = scales::comma(mgp_bins)),
+    color = "black"
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    na.value = "grey90",
+    name = "MGP bins"
+  ) +
+  labs(
+    title = "NYC Public MGP Recycling Bins by Borough",
+    subtitle = "Latest available snapshot, August 2026",
+    x = NULL,
+    y = "Borough",
+    fill = "MGP bins"
+  ) +
+  theme_minimal() +
+  theme(panel.grid = element_blank())
+```
+
+```{r}
+
+public_recycling_bins |>
+  glimpse()
+
+```
+
+
+```{r}
+names(public_recycling_bins)
+```
+++
+
+```{r}
+glimpse(public_recycling_bins)
+
 ```

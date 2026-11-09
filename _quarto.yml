@@ -28,7 +28,7 @@ website:
 
 format:
   html:
-    theme: solar
+    theme: cosmo
     toc: false
 
 editor:
