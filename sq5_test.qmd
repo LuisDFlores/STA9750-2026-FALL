@@ -1,15 +1,1632 @@
 ---
-title: "Mini-Project 01 - What We Watched: Exploring Netflix Viewing Data"
-author: "LuisDFlores"
-editor:
-    mode: source
-format:
-    html:
-        code-fold: true
+title: "Luis Flores - SQ5 Exploratory Data Analysis"
+format: html
 ---
 
+## SQ5: Research Question
+
+To what extent is public recycling infrastructure associated with recycling collection outcomes across NYC boroughs?
+
+This analysis examines the relationship between public recycling infrastructure and recycling collection outcomes across the five boroughs of New York City, with a primary focus on metal, glass, and plastic (MGP) recycling.
+
+The following datasets are obtained from NYC Open Data:
+
+- DSNY Monthly Tonnage Data
+- Public Recycling Bins
+
+## 1. Data Acquisition
+
+```{r}
 library(tidyverse)
 
-dsny_data <- read_csv("data/sq5_test/DSNY_Monthly_Tonnage_Data_20260930.csv")
+dsny_data <- read_csv(
+  "data/sq5_test/DSNY_Monthly_Tonnage_Data_20260930.csv",
+  show_col_types = FALSE
+)
 
-head(dsny_data)
+public_recycling_bins <- read_csv(
+  "data/sq5_test/Public_Recycling_Bins_20261021.csv",
+  show_col_types = FALSE
+)
+```
+
+## 2. Initial Data Exploration
+
+### 2.1 Dataset Structure
+
+```{r}
+glimpse(dsny_data)
+
+glimpse(public_recycling_bins)
+```
+
+### 2.2 Dataset Dimensions
+
+```{r}
+tibble(
+  dataset = c(
+    "DSNY Monthly Tonnage",
+    "Public Recycling Bins"
+  ),
+  rows = c(
+    nrow(dsny_data),
+    nrow(public_recycling_bins)
+  ),
+  columns = c(
+    ncol(dsny_data),
+    ncol(public_recycling_bins)
+  )
+)
+```
+
+## 3. Data Quality Assessment
+
+### 3.1 Missing Values
+
+We examine the number and percentage of missing values in each dataset to identify potential limitations before conducting further analysis.
+
+```{r}
+missing_summary <- function(data) {
+
+  data |>
+    summarise(
+      across(
+        everything(),
+        ~ sum(is.na(.x))
+      )
+    ) |>
+    pivot_longer(
+      cols = everything(),
+      names_to = "variable",
+      values_to = "missing_count"
+    ) |>
+    mutate(
+      missing_percent = round(
+        missing_count / nrow(data) * 100,
+        2
+      )
+    ) |>
+    arrange(desc(missing_percent))
+}
+```
+
+#### DSNY Monthly Tonnage Data
+
+```{r}
+missing_summary(dsny_data)
+```
+
+#### Public Recycling Bins Data
+
+```{r}
+missing_summary(public_recycling_bins)
+```
+
+## 4. Data Cleaning and Preparation
+
+### 4.1 Cleaning DSNY Monthly Tonnage Data
+
+Column names are standardized to lowercase, the month variable is converted into a date format, and borough names are standardized to ensure consistency across datasets.
+
+```{r}
+dsny_clean <- dsny_data |>
+  rename_with(str_to_lower) |>
+  mutate(
+    month = as.Date(
+      paste0(
+        str_replace(month, " / ", "-"),
+        "-01"
+      )
+    ),
+    borough = str_to_title(str_trim(borough))
+  )
+
+glimpse(dsny_clean)
+```
+
+### 4.2 Temporal Coverage
+
+```{r}
+dsny_clean |>
+  summarise(
+    first_month = min(month, na.rm = TRUE),
+    last_month = max(month, na.rm = TRUE),
+    distinct_months = n_distinct(month, na.rm = TRUE),
+    missing_mgp = sum(is.na(mgptonscollected)),
+    total_rows = n()
+  )
+```
+
+### 4.3 Cleaning Public Recycling Bins Data
+
+Column names are standardized, recycling bin counts are converted into numeric values, and DSNY zones are recoded into their corresponding NYC boroughs.
+
+```{r}
+bins_clean <- public_recycling_bins |>
+  rename_with(
+    ~ str_replace_all(
+      str_to_lower(.x),
+      "\\s+",
+      "_"
+    )
+  ) |>
+  mutate(
+    mgp_bins = as.numeric(mgp_bins),
+    paper_bins = as.numeric(paper_bins),
+    borough = recode(
+      dsny_zone,
+      "MAN" = "Manhattan",
+      "BX"  = "Bronx",
+      "BKN" = "Brooklyn",
+      "BKS" = "Brooklyn",
+      "QE"  = "Queens",
+      "QW"  = "Queens",
+      "SI"  = "Staten Island",
+      .default = NA_character_
+    )
+  )
+
+glimpse(bins_clean)
+```
+
+### 4.4 Verify Geographic Coverage
+
+We verify that each DSNY zone has been assigned to its corresponding borough.
+
+```{r}
+bins_clean |>
+  count(dsny_zone, borough)
+```
+
+We also examine the borough names available in both datasets.
+
+```{r}
+dsny_clean |>
+  distinct(borough)
+
+bins_clean |>
+  distinct(borough)
+```
+
+## 5. Exploratory Data Analysis
+
+### 5.1 Historical Monthly MGP Recycling Collection
+
+We aggregate monthly MGP recycling tonnage by borough to examine historical trends in recycling collection.
+
+```{r}
+mgp_monthly <- dsny_clean |>
+  group_by(month, borough) |>
+  summarise(
+    mgp_tons = if (all(is.na(mgptonscollected))) {
+      NA_real_
+    } else {
+      sum(mgptonscollected, na.rm = TRUE)
+    },
+    .groups = "drop"
+  )
+
+ggplot(
+  mgp_monthly,
+  aes(
+    x = month,
+    y = mgp_tons,
+    color = borough
+  )
+) +
+  geom_line(linewidth = 0.7) +
+  labs(
+    title = "Monthly MGP Recycling Collection by NYC Borough",
+    subtitle = "January 1990 to August 2026",
+    x = "Month",
+    y = "MGP collected (tons)",
+    color = "Borough",
+    caption = "Source: NYC Open Data, DSNY Monthly Tonnage Data"
+  ) +
+  theme_minimal()
+```
+
+### 5.2 Cumulative MGP Recycling Collection by Borough
+
+We examine cumulative MGP recycling collection between June 2012 and August 2026 to compare recycling collection outcomes across the five boroughs.
+
+```{r}
+mgp_collection_by_borough <- dsny_clean |>
+  filter(
+    month >= as.Date("2012-06-01"),
+    month <= as.Date("2026-08-01")
+  ) |>
+  group_by(borough) |>
+  summarise(
+    mgp_tons = if (all(is.na(mgptonscollected))) {
+      NA_real_
+    } else {
+      sum(mgptonscollected, na.rm = TRUE)
+    },
+    .groups = "drop"
+  )
+
+mgp_collection_by_borough
+```
+
+```{r}
+ggplot(
+  mgp_collection_by_borough,
+  aes(
+    x = "June 2012–August 2026",
+    y = borough,
+    fill = mgp_tons
+  )
+) +
+  geom_tile() +
+  geom_text(
+    aes(
+      label = scales::comma(round(mgp_tons, 0)),
+      color = mgp_tons > mean(mgp_tons, na.rm = TRUE)
+    )
+  ) +
+  scale_color_manual(
+    values = c("FALSE" = "white", "TRUE" = "black"),
+    guide = "none"
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    na.value = "grey90",
+    name = "MGP tons"
+  ) +
+  labs(
+    title = "NYC MGP Recycling Collection by Borough",
+    subtitle = "Cumulative MGP tonnage, June 2012–August 2026",
+    x = NULL,
+    y = "Borough",
+    caption = "Source: NYC Open Data, DSNY Monthly Tonnage Data"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank()
+  )
+```
+
+### 5.3 Public Recycling Infrastructure by DSNY Zone
+
+We calculate the total number of MGP bins, paper bins, and reported recycling site records within each DSNY zone.
+
+```{r}
+bins_by_zone <- bins_clean |>
+  group_by(dsny_zone) |>
+  summarise(
+    mgp_bins = sum(mgp_bins, na.rm = TRUE),
+    paper_bins = sum(paper_bins, na.rm = TRUE),
+    total_locations = n(),
+    .groups = "drop"
+  )
+
+bins_by_zone
+```
+
+### 5.4 Public Recycling Infrastructure by Borough
+
+DSNY zones are aggregated into their corresponding boroughs to examine the distribution of public recycling infrastructure across NYC.
+
+```{r}
+bins_by_borough <- bins_clean |>
+  group_by(borough) |>
+  summarise(
+    mgp_bins = sum(mgp_bins, na.rm = TRUE),
+    paper_bins = sum(paper_bins, na.rm = TRUE),
+    total_locations = n(),
+    .groups = "drop"
+  )
+
+bins_by_borough
+```
+
+### 5.5 Public MGP Recycling Bins Heatmap
+
+```{r}
+ggplot(
+  bins_by_borough,
+  aes(
+    x = "August 2026 snapshot",
+    y = borough,
+    fill = mgp_bins
+  )
+) +
+  geom_tile() +
+  geom_text(
+    aes(
+      label = scales::comma(mgp_bins),
+      color = mgp_bins > mean(mgp_bins, na.rm = TRUE)
+    )
+  ) +
+  scale_color_manual(
+    values = c("FALSE" = "white", "TRUE" = "black"),
+    guide = "none"
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    na.value = "grey90",
+    name = "MGP bins"
+  ) +
+  labs(
+    title = "NYC Public MGP Recycling Bins by Borough",
+    subtitle = "Latest available snapshot, August 2026",
+    x = NULL,
+    y = "Borough",
+    caption = "Source: NYC Open Data, Public Recycling Bins"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank()
+  )
+```
+
+## 6. Preliminary Findings
+
+The preliminary visualizations suggest that the distribution of public MGP recycling bins does not necessarily correspond to the total amount of MGP recycling collected across NYC boroughs.
+
+The Bronx and Manhattan have relatively high numbers of public MGP recycling bins, while Queens and Brooklyn have higher cumulative MGP recycling collection totals.
+
+However, further analysis is necessary to determine the extent of this association while accounting for differences in population, recycling collection periods, and other relevant factors.
+
+## 7. Preliminary Data Limitations
+
+- The Public Recycling Bins dataset represents a single snapshot rather than historical infrastructure records.
+- The Monthly Tonnage dataset contains missing values across several variables.
+- Historical recycling collection totals cannot be directly attributed to current public recycling infrastructure.
+- Borough-level recycling collection includes sources beyond public recycling bins.
+- Boroughs differ in population, geographic size, and population density.
+- The number of unique recycling locations requires further verification.
+- Borough-level analysis provides only five geographic observations.
+
+### 8.1 Data Integration
+
+The public recycling infrastructure and cumulative MGP
+collection datasets are joined by borough to examine the
+relationship between infrastructure and collection outcomes.
+
+```{r}
+mgp_combined <- bins_by_borough |>
+  select(borough, mgp_bins) |>
+  left_join(
+    mgp_collection_by_borough,
+    by = "borough"
+  )
+
+mgp_combined
+```
+
+### 8.2 Public MGP Infrastructure and Cumulative Collection
+
+A scatterplot is used to explore the relationship between the 
+number of public MGP recycling bins and cumulative MGP recycling 
+collection across NYC boroughs.
+
+```{r}
+ggplot(
+  mgp_combined,
+  aes(x = mgp_bins, y = mgp_tons)
+) +
+  geom_point(
+    aes(color = borough),
+    size = 4
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+  geom_text(
+    aes(label = borough),
+    vjust = -1,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+  expand = expansion(mult = c(0.15, 0.15))
+  ) +
+  scale_y_continuous(
+  labels = scales::comma,
+  expand = expansion(mult = c(0.05, 0.15))
+  ) +
+
+  labs(
+    title = "Public MGP Recycling Bins vs. MGP Collection",
+    subtitle = "Cumulative collection, June 2012–August 2026",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Cumulative MGP Tons Collected",
+    color = "Borough",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none"
+  )
+```
+
+The downward-sloping trendline suggests a negative linear association between the number of public MGP recycling bins and cumulative MGP tonnage collected.
+
+However, the observations are fairly dispersed around the trendline, suggesting that the relationship may not be particularly strong.
+
+
+### 8.3 Correlation Analysis
+
+Pearson and Spearman correlation coefficients are calculated
+to evaluate the strength and direction of the association
+between public MGP recycling infrastructure and cumulative
+MGP recycling collection.
+
+```{r}
+mgp_correlations <- mgp_combined |>
+  summarise(
+    observations = n(),
+    pearson_correlation = cor(
+      mgp_bins,
+      mgp_tons,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgp_bins,
+      mgp_tons,
+      method = "spearman"
+    )
+  )
+
+mgp_correlations
+```
+
+The Pearson correlation coefficient of −0.2986 indicates a weak negative linear association between the number of public MGP recycling bins and cumulative MGP recycling collection across NYC boroughs. Meanwhile, the Spearman correlation coefficient of 0 indicates no observed rank-based association.
+
+These findings suggest that boroughs with more public MGP recycling bins do not necessarily collect greater amounts of MGP recycling. However, given the five borough-level observations and the snapshot nature of the infrastructure dataset, these results should be interpreted as exploratory rather than causal.
+
+### 8.4 Annual MGP Recycling Collection
+
+Annual MGP recycling collection is calculated for each borough
+to examine differences in collection outcomes across years.
+
+```{r}
+mgp_annual <- mgp_monthly |>
+  mutate(
+    year = lubridate::year(month)
+  ) |>
+  filter(
+    year >= 2013,
+    year <= 2025
+  ) |>
+  group_by(year, borough) |>
+  summarise(
+    months_observed = sum(!is.na(mgp_tons)),
+    annual_mgp_tons = if (all(is.na(mgp_tons))) {
+      NA_real_
+    } else {
+      sum(mgp_tons, na.rm = TRUE)
+    },
+    .groups = "drop"
+  )
+
+mgp_annual
+```
+
+```{r}
+mgp_annual |>
+  count(months_observed)
+
+```
+
+
+### 8.5 Annual MGP Infrastructure and Collection Analysis
+
+Annual MGP collection totals are joined with the public MGP
+recycling infrastructure dataset by borough to examine whether
+the observed association varies across collection years.
+
+```{r}
+mgp_annual_combined <- mgp_annual |>
+  left_join(
+    bins_by_borough |>
+      select(borough, mgp_bins),
+    by = "borough"
+  ) |>
+  select(
+    year,
+    borough,
+    mgp_bins,
+    annual_mgp_tons,
+    months_observed
+  )
+
+mgp_annual_combined
+```
+
+```{r}
+mgp_annual_combined |>
+  summarise(
+    total_rows = n(),
+    distinct_years = n_distinct(year),
+    distinct_boroughs = n_distinct(borough),
+    missing_bins = sum(is.na(mgp_bins)),
+    missing_tonnage = sum(is.na(annual_mgp_tons))
+  )
+```
+
+### 8.6 Annual Correlation Analysis
+
+Pearson and Spearman correlation coefficients are calculated
+for each collection year to examine whether the association
+between public MGP recycling infrastructure and collection
+outcomes is consistent across different collection periods.
+
+```{r}
+mgp_annual_correlations <- mgp_annual_combined |>
+  group_by(year) |>
+  summarise(
+    observations = n(),
+    pearson_correlation = cor(
+      mgp_bins,
+      annual_mgp_tons,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgp_bins,
+      annual_mgp_tons,
+      method = "spearman"
+    ),
+    .groups = "drop"
+  )
+
+mgp_annual_correlations
+```
+
+
+### 8.7 Visualization of Annual Correlations
+
+Annual Pearson and Spearman correlation coefficients are
+visualized to examine the consistency of the association
+across different collection years.
+
+```{r}
+mgp_annual_correlations |>
+  pivot_longer(
+    cols = c(
+      pearson_correlation,
+      spearman_correlation
+    ),
+    names_to = "method",
+    values_to = "correlation"
+  ) |>
+  mutate(
+    method = recode(
+      method,
+      "pearson_correlation" = "Pearson",
+      "spearman_correlation" = "Spearman"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = year,
+      y = correlation,
+      color = method
+    )
+  ) +
+  geom_hline(
+    yintercept = 0,
+    color = "grey60"
+  ) +
+  geom_hline(
+    yintercept = mgp_correlations$pearson_correlation,
+    linetype = "dashed",
+    color = "grey40"
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(
+    breaks = 2013:2025
+  ) +
+  scale_y_continuous(
+    limits = c(-1, 1),
+    breaks = seq(-1, 1, 0.25)
+  ) +
+  labs(
+    title = "Association Between Public MGP Bins and Annual Collection",
+    subtitle = "Fixed infrastructure snapshot compared with annual collection, 2013–2025",
+    x = "Collection Year",
+    y = "Correlation Coefficient",
+    color = "Correlation Method",
+    caption = "Dashed line represents cumulative Pearson correlation"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+```
+
+```{r}
+mgp_annual_correlations |>
+  summarise(
+    years_analyzed = n(),
+    mean_pearson = mean(pearson_correlation),
+    median_pearson = median(pearson_correlation),
+    sd_pearson = sd(pearson_correlation),
+    min_pearson = min(pearson_correlation),
+    max_pearson = max(pearson_correlation),
+    negative_years = sum(pearson_correlation < 0),
+    positive_years = sum(pearson_correlation > 0),
+    zero_spearman_years = sum(spearman_correlation == 0)
+  )
+```
+
+Across the 13 collection years from 2013 through 2025, Pearson correlation coefficients consistently demonstrated a weak negative linear association between public MGP recycling infrastructure and annual MGP collection. The mean Pearson correlation was −0.2918, with coefficients ranging from −0.3414 to −0.2490 and a standard deviation of 0.0292, indicating relatively little variation across collection periods.
+
+### 8.8 Average Monthly MGP Collection
+
+Average monthly MGP collection is calculated for each borough
+between June 2012 and August 2026 to compare typical monthly
+recycling collection outcomes with public recycling infrastructure.
+
+```{r}
+mgp_average_monthly <- mgp_monthly |>
+  filter(
+    month >= as.Date("2012-06-01"),
+    month <= as.Date("2026-08-01")
+  ) |>
+  group_by(borough) |>
+  summarise(
+    months_observed = sum(!is.na(mgp_tons)),
+    average_monthly_mgp_tons = mean(mgp_tons, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(
+    bins_by_borough |>
+      select(borough, mgp_bins),
+    by = "borough"
+  )
+
+mgp_average_monthly
+```
+
+### 8.9 Average Monthly MGP Collection and Infrastructure
+
+A scatterplot is used to examine the relationship between
+public MGP recycling infrastructure and average monthly
+MGP collection across NYC boroughs.
+
+```{r}
+ggplot(
+  mgp_average_monthly,
+  aes(
+    x = mgp_bins,
+    y = average_monthly_mgp_tons
+  )
+) +
+  geom_point(
+    aes(color = borough),
+    size = 4
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+  geom_text(
+    aes(label = borough),
+    vjust = -1,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    expand = expansion(mult = c(0.15, 0.15))
+  ) +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0.05, 0.15))
+  ) +
+  labs(
+    title = "Public MGP Recycling Bins vs. Average Monthly Collection",
+    subtitle = "June 2012–August 2026",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Average Monthly MGP Tons Collected",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+### 8.10 Average Monthly Correlation Analysis
+
+Pearson and Spearman correlation coefficients are calculated
+to quantify the association between public MGP recycling
+infrastructure and average monthly collection.
+
+```{r}
+mgp_monthly_correlations <- mgp_average_monthly |>
+  summarise(
+    observations = n(),
+    pearson_correlation = cor(
+      mgp_bins,
+      average_monthly_mgp_tons,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgp_bins,
+      average_monthly_mgp_tons,
+      method = "spearman"
+    )
+  )
+
+mgp_monthly_correlations
+```
+
+The average monthly collection analysis produced a Pearson correlation coefficient of −0.2986 and a Spearman correlation coefficient of zero. These results are identical to the cumulative collection analysis because each borough has the same 171-month observation period. Although average monthly collection provides a more interpretable measure of typical recycling outcomes, it does not provide independent statistical evidence of an association.
+
+### 8.11 Recent 12-Month MGP Collection
+
+MGP collection totals from the most recent 12 months are
+calculated for each borough to examine the association
+between public recycling infrastructure and more recent
+recycling collection outcomes.
+
+```{r}
+mgp_recent_12months <- mgp_monthly |>
+  filter(
+    month >= as.Date("2025-09-01"),
+    month <= as.Date("2026-08-01")
+  ) |>
+  group_by(borough) |>
+  summarise(
+    months_observed = sum(!is.na(mgp_tons)),
+    recent_mgp_tons = if (all(is.na(mgp_tons))) {
+      NA_real_
+    } else {
+      sum(mgp_tons, na.rm = TRUE)
+    },
+    .groups = "drop"
+  ) |>
+  left_join(
+    bins_by_borough |>
+      select(borough, mgp_bins),
+    by = "borough"
+  )
+
+mgp_recent_12months
+```
+
+### 8.12 Recent 12-Month MGP Collection and Infrastructure
+
+A scatterplot is used to examine the relationship between
+public MGP recycling infrastructure and collection outcomes
+during the most recent 12 months of available collection data.
+
+```{r}
+ggplot(
+  mgp_recent_12months,
+  aes(
+    x = mgp_bins,
+    y = recent_mgp_tons
+  )
+) +
+  geom_point(
+    aes(color = borough),
+    size = 4
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+  geom_text(
+    aes(label = borough),
+    vjust = -1,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    expand = expansion(mult = c(0.15, 0.15))
+  ) +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0.05, 0.15))
+  ) +
+  labs(
+    title = "Public MGP Recycling Bins vs. Recent MGP Collection",
+    subtitle = "September 2025–August 2026",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Recent 12-Month MGP Tons Collected",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+### 8.13 Recent 12-Month Correlation Analysis
+
+Pearson and Spearman correlation coefficients are calculated
+for the most recent 12 months of MGP collection to determine
+whether the observed association remains consistent when
+examining more recent recycling collection outcomes.
+
+```{r}
+mgp_recent_correlations <- mgp_recent_12months |>
+  summarise(
+    observations = n(),
+    pearson_correlation = cor(
+      mgp_bins,
+      recent_mgp_tons,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgp_bins,
+      recent_mgp_tons,
+      method = "spearman"
+    )
+  )
+
+mgp_recent_correlations
+```
+
+
+### 8.14 Comparative Correlation Analysis
+
+Correlation coefficients from the cumulative, annual,
+average monthly, and recent 12-month analyses are combined
+to evaluate the consistency of the observed association
+across different collection periods.
+
+```{r}
+mgp_comparative_results <- bind_rows(
+  mgp_correlations |>
+    mutate(
+      analysis = "Cumulative Collection",
+      period = "June 2012–August 2026"
+    ),
+
+  mgp_annual_correlations |>
+    summarise(
+      observations = n_distinct(observations) * 0 + first(observations),
+      pearson_correlation = mean(pearson_correlation),
+      spearman_correlation = mean(spearman_correlation)
+    ) |>
+    mutate(
+      analysis = "Annual Collection (Mean Correlation)",
+      period = "2013–2025"
+    ),
+
+  mgp_monthly_correlations |>
+    mutate(
+      analysis = "Average Monthly Collection",
+      period = "June 2012–August 2026"
+    ),
+
+  mgp_recent_correlations |>
+    mutate(
+      analysis = "Recent 12-Month Collection",
+      period = "September 2025–August 2026"
+    )
+) |>
+  select(
+    analysis,
+    period,
+    observations,
+    pearson_correlation,
+    spearman_correlation
+  )
+
+mgp_comparative_results
+```
+
+Interestingly, the recent 12-month Pearson coefficient is more negative than any of the 13 individual calendar-year coefficients, although the difference is relatively small.
+
+
+```{r}
+mgp_comparative_results |>
+  ggplot(
+    aes(
+      x = reorder(analysis, pearson_correlation),
+      y = pearson_correlation
+    )
+  ) +
+  geom_col(
+    fill = "steelblue",
+    width = 0.6
+  ) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "grey40"
+  ) +
+  geom_text(
+    aes(label = round(pearson_correlation, 4)),
+    hjust = 1.2,
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    limits = c(-1, 1),
+    breaks = seq(-1, 1, 0.25)
+  ) +
+  labs(
+    title = "Comparison of MGP Infrastructure and Collection Correlations",
+    subtitle = "Pearson correlation across four collection measures",
+    x = NULL,
+    y = "Pearson Correlation Coefficient",
+    caption = "All Spearman correlations equal zero. Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal()
+```
+```{r}
+recycling_capture_rates <- read_csv(
+  "data/sq5_test/Recycling_Diversion_and_Capture_Rates_20261111.csv",
+  show_col_types = FALSE
+)
+
+glimpse(recycling_capture_rates)
+```
+
+
+
+### Are boroughs effectively capturing their recyclable materials?
+
+We are extending our original quantity-based analysis to investigate whether public MGP recycling infrastructure is associated with more effective recycling capture performance.
+
+
+### 9.2 Data Quality and Coverage
+
+#### 9.2.1 Missing Values
+
+```{r}
+missing_summary(recycling_capture_rates)
+```
+
+#### 9.2.2 Geographic Coverage
+
+```{r}
+recycling_capture_rates |>
+  group_by(Zone) |>
+  summarise(
+    total_observations = n(),
+    distinct_districts = n_distinct(District),
+    .groups = "drop"
+  )
+```
+
+```{r}
+names(dsny_clean)
+```
+
+```{r}
+#### 9.2.3 District Identifier Compatibility
+
+dsny_clean |>
+  distinct(borough, borough_id, communitydistrict) |>
+  arrange(borough, communitydistrict) |>
+  print(n = Inf)
+```
+
+```{r}
+
+dsny_clean <- dsny_clean |>
+  mutate(
+    district_id = paste0(borough_id, communitydistrict)
+  )
+
+dsny_clean |>
+  distinct(borough, communitydistrict, district_id) |>
+  arrange(district_id) |>
+  print(n = Inf)
+```
+
+```{r}
+dsny_clean |>
+  summarise(
+    distinct_districts = n_distinct(district_id),
+    missing_district_ids = sum(is.na(district_id))
+  )
+```
+
+```{r}
+dsny_clean |>
+  summarise(
+    distinct_districts = n_distinct(district_id),
+    missing_district_ids = sum(
+      is.na(district_id) |
+      str_detect(district_id, "NA")
+    )
+  )
+```
+
+### 9.3.2 Standardizing Capture Rate District Identifiers
+
+```{r}
+capture_rates_clean <- recycling_capture_rates |>
+  mutate(
+    borough_id = case_when(
+      Zone == "Manhattan" ~ 1,
+      Zone == "Bronx" ~ 2,
+      Zone %in% c("Brooklyn North", "Brooklyn South") ~ 3,
+      Zone %in% c("Queens East", "Queens West") ~ 4,
+      Zone == "Staten Island" ~ 5,
+      TRUE ~ NA_real_
+    ),
+    communitydistrict = str_extract(District, "[0-9]{2}$"),
+    district_id = paste0(borough_id, communitydistrict)
+  )
+```
+
+```{r}
+capture_rates_clean |>
+  distinct(Zone, District, district_id) |>
+  arrange(district_id) |>
+  print(n = Inf)
+```
+
+```{r}
+capture_rates_clean |>
+  summarise(
+    distinct_districts = n_distinct(district_id),
+    missing_district_ids = sum(
+      is.na(borough_id) | is.na(communitydistrict)
+    )
+  )
+```
+
+```{r}
+### 9.3.3 Validating District Matches
+dsny_clean |>
+  distinct(district_id) |>
+  anti_join(
+    capture_rates_clean |>
+      distinct(district_id),
+    by = "district_id"
+  )
+
+```
+
+```{r}
+capture_rates_clean |>
+  distinct(district_id) |>
+  anti_join(
+    dsny_clean |>
+      distinct(district_id),
+    by = "district_id"
+  )
+```
+```{r}
+### 9.3.4 Converting Fiscal Dates to Calendar Dates
+
+capture_rates_clean <- capture_rates_clean |>
+  mutate(
+    calendar_year = if_else(
+      `Fiscal Month Number` <= 6,
+      `Fiscal Year` - 1,
+      `Fiscal Year`
+    ),
+    calendar_month = if_else(
+      `Fiscal Month Number` <= 6,
+      `Fiscal Month Number` + 6,
+      `Fiscal Month Number` - 6
+    ),
+    month = as.Date(
+      sprintf(
+        "%04d-%02d-01",
+        calendar_year,
+        calendar_month
+      )
+    )
+  )
+
+capture_rates_clean |>
+  distinct(
+    `Fiscal Year`,
+    `Fiscal Month Number`,
+    `Month Name`,
+    month
+  ) |>
+  arrange(month) |>
+  print(n = Inf)
+```
+
+```{r}
+### 9.3.5 Validating District-Month Uniqueness
+
+capture_rates_clean |>
+  count(district_id, month) |>
+  filter(n > 1)
+```
+
+
+```{r}
+## 9.4 Data Integration
+
+### 9.4.1 Joining MGP Tonnage and Capture Rates
+
+mgp_district_combined <- capture_rates_clean |>
+  select(
+    district_id,
+    month,
+    Zone,
+    District,
+    mgp_capture_rate = `Capture Rate-MGP (Total MGP / Max MGP)`
+  ) |>
+  left_join(
+    dsny_clean |>
+      select(
+        district_id,
+        month,
+        borough,
+        mgptonscollected
+      ),
+    by = c("district_id", "month"),
+    relationship = "one-to-one"
+  )
+
+head(mgp_district_combined)
+```
+
+### 9.4.2 Validating the Join
+
+```{r}
+mgp_district_combined |>
+  summarise(
+    total_observations = n(),
+    distinct_districts = n_distinct(district_id),
+    distinct_months = n_distinct(month),
+    missing_borough = sum(is.na(borough)),
+    missing_tonnage = sum(is.na(mgptonscollected)),
+    missing_capture_rate = sum(is.na(mgp_capture_rate))
+  )
+```
+
+## 9.5 Exploratory Data Analysis
+
+### 9.5.1 Descriptive Statistics
+
+```{r}
+mgp_district_combined |>
+  summarise(
+    observations = n(),
+    min_tonnage = min(mgptonscollected),
+    max_tonnage = max(mgptonscollected),
+    mean_tonnage = mean(mgptonscollected),
+    median_tonnage = median(mgptonscollected),
+    sd_tonnage = sd(mgptonscollected),
+    min_capture_rate = min(mgp_capture_rate),
+    max_capture_rate = max(mgp_capture_rate),
+    mean_capture_rate = mean(mgp_capture_rate),
+    median_capture_rate = median(mgp_capture_rate),
+    sd_capture_rate = sd(mgp_capture_rate)
+  ) |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "statistic",
+    values_to = "value"
+  )
+```
+
+### 9.5.2 Investigating Unusual Capture Rates
+
+```{r}
+mgp_district_combined |>
+  summarise(
+    total_observations = n(),
+    below_zero = sum(mgp_capture_rate < 0),
+    above_100 = sum(mgp_capture_rate > 100),
+    percent_above_100 = mean(mgp_capture_rate > 100) * 100
+  )
+```
+```{r}
+mgp_district_combined |>
+  filter(mgp_capture_rate > 100) |>
+  select(
+    borough,
+    district_id,
+    District,
+    month,
+    mgptonscollected,
+    mgp_capture_rate
+  ) |>
+  arrange(desc(mgp_capture_rate))
+```
+
+
+keeping both observations because:
+- They represent less than 0.1% of the dataset.
+- Both values are only slightly above 100%
+
+
+### 9.5.3 Distribution of MGP Capture Rates
+
+```{r}
+ggplot(
+  mgp_district_combined,
+  aes(x = mgp_capture_rate)
+) +
+  geom_histogram(
+    binwidth = 5,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = mean(mgp_district_combined$mgp_capture_rate),
+    color = "red",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 110, 10),
+    labels = scales::label_percent(scale = 1)
+  ) +
+  labs(
+    title = "Distribution of MGP Capture Rates",
+    subtitle = "59 NYC sanitation districts, July 2015–June 2019",
+    x = "MGP Capture Rate",
+    y = "Number of District-Month Observations",
+    caption = "Red dashed line represents the mean capture rate. Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal()
+```
+
+- Most MGP capture rates appear to fall between 40% and 85%.
+- The mean capture rate of 61.22% is near the center of the distribution.
+- Relatively few observations have capture rates below 30% or above 90%.
+- The distribution appears broadly balanced, although there are noticeable peaks around 55% and 75%.
+- There is considerable variation in recycling capture performance across districts and months.
+I would not conclude that the distribution is normally distributed or that it is definitively bimodal based on this histogram alone.
+
+### The distribution of MGP capture rates demonstrates substantial variation in recycling capture performance across NYC sanitation districts between July 2015 and June 2019. Most district-month observations reported capture rates between approximately 40% and 85%, with an overall mean of 61.22%.
+
+### 9.5.4 MGP Capture Rates by Borough
+
+```{r}
+ggplot(
+  mgp_district_combined,
+  aes(
+    x = borough,
+    y = mgp_capture_rate,
+    fill = borough
+  )
+) +
+  geom_boxplot(alpha = 0.7) +
+  scale_y_continuous(
+    breaks = seq(0, 110, 10),
+    labels = scales::label_percent(scale = 1)
+  ) +
+  labs(
+    title = "Distribution of MGP Capture Rates by Borough",
+    subtitle = "District-level observations, July 2015–June 2019",
+    x = "Borough",
+    y = "MGP Capture Rate",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+Connecting this to our previous findings
+This is where things become interesting for SQ5.
+Borough	Public MGP bins	Median capture rate (approx.)
+Bronx	147	52%
+Manhattan	133	64%
+Brooklyn	41	56%
+Queens	38	71%
+Staten Island	36	78%
+
+Notice that Staten Island has the fewest public MGP recycling bins but the highest median capture rate.
+
+Meanwhile, the Bronx has the most public MGP recycling bins but the lowest median capture rate.
+
+This suggests a potential negative association between public recycling infrastructure and capture performance.
+
+### 9.5.5 Descriptive Statistics by Borough
+
+```{r}
+mgp_capture_by_borough <- mgp_district_combined |>
+  group_by(borough) |>
+  summarise(
+    observations = n(),
+    distinct_districts = n_distinct(district_id),
+    mean_capture_rate = mean(mgp_capture_rate),
+    median_capture_rate = median(mgp_capture_rate),
+    sd_capture_rate = sd(mgp_capture_rate),
+    min_capture_rate = min(mgp_capture_rate),
+    max_capture_rate = max(mgp_capture_rate),
+    .groups = "drop"
+  ) |>
+  arrange(desc(mean_capture_rate))
+
+mgp_capture_by_borough
+```
+
+
+Key findings
+- Staten Island: Highest average capture rate and lowest variability.
+- Queens: Second-highest average capture rate.
+- Manhattan: Closest to the overall district-month average of 61.22%.
+- Brooklyn: Second-lowest average capture rate despite historically high collection tonnage.
+- Bronx: Lowest average capture rate and greatest variability.
+The difference between Staten Island and the Bronx is 24.21 percentage points, demonstrating a substantial geographic difference in observed capture performance.
+Connecting all three datasets
+
+```{r}
+### 9.5.6 Relationship Between MGP Tonnage and Capture Rates
+
+
+ggplot(
+  mgp_district_combined,
+  aes(
+    x = mgptonscollected,
+    y = mgp_capture_rate
+  )
+) +
+  geom_point(
+    aes(color = borough),
+    alpha = 0.4,
+    size = 1.5
+  ) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "black",
+    linetype = "dashed"
+  ) +
+  scale_x_continuous(
+    labels = scales::comma
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(scale = 1)
+  ) +
+  labs(
+    title = "MGP Collection Tonnage vs. Capture Rate",
+    subtitle = "59 NYC sanitation districts, July 2015–June 2019",
+    x = "Monthly MGP Tons Collected",
+    y = "MGP Capture Rate",
+    color = "Borough",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+
+The scatterplot looks correct and reveals a noticeable positive linear relationship between MGP collection tonnage and capture rates.
+
+This is different from the weak negative relationship we previously observed between public recycling bin counts and MGP collection tonnage.
+What we can observe
+- Positive trend: Districts collecting more MGP tonnage generally report higher capture rates.
+- Geographic clustering: Different boroughs appear concentrated in different regions of the scatterplot.
+
+### 9.5.7 Correlation Between MGP Tonnage and Capture Rates
+
+```{r}
+mgp_district_correlations <- mgp_district_combined |>
+  summarise(
+    observations = n(),
+    distinct_districts = n_distinct(district_id),
+    pearson_correlation = cor(
+      mgptonscollected,
+      mgp_capture_rate,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgptonscollected,
+      mgp_capture_rate,
+      method = "spearman"
+    )
+  )
+
+mgp_district_correlations
+```
+
+We have now identified a strong positive correlation between MGP collection tonnage and capture rates, using our previously established descriptive thresholds.
+Pearson correlation+0.6332
+Strong positive linear association
+
+Spearman correlation+0.6377
+Strong positive rank association
+
+
+The similarity between Pearson and Spearman suggests that the positive relationship is present in both the original numerical values and their rankings.
+
+
+### 9.5.8 Correlation Between MGP Tonnage and Capture Rates by Borough
+
+```{r}
+mgp_correlations_by_borough <- mgp_district_combined |>
+  group_by(borough) |>
+  summarise(
+    observations = n(),
+    distinct_districts = n_distinct(district_id),
+    pearson_correlation = cor(
+      mgptonscollected,
+      mgp_capture_rate,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgptonscollected,
+      mgp_capture_rate,
+      method = "spearman"
+    ),
+    .groups = "drop"
+  ) |>
+  arrange(desc(pearson_correlation))
+
+mgp_correlations_by_borough
+```
+
+```{r}
+mgp_infrastructure_capture <- bins_by_borough |>
+  select(borough, mgp_bins) |>
+  left_join(
+    mgp_capture_by_borough |>
+      select(borough, mean_capture_rate, median_capture_rate),
+    by = "borough"
+  )
+
+mgp_infrastructure_capture
+```
+
+```{r}
+ggplot(
+  mgp_infrastructure_capture,
+  aes(x = mgp_bins, y = mean_capture_rate)
+) +
+  geom_point(aes(color = borough), size = 4) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "grey40",
+    linetype = "dashed"
+  ) +
+  geom_text(
+    aes(label = borough),
+    vjust = -1,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    expand = expansion(mult = c(0.15, 0.15))
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(scale = 1),
+    expand = expansion(mult = c(0.1, 0.15))
+  ) +
+  labs(
+    title = "Public MGP Recycling Bins vs. Mean Capture Rate",
+    subtitle = "2026 infrastructure compared with 2015–2019 capture performance",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Mean District-Month MGP Capture Rate",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+### 9.6.3 Correlation Analysis
+
+```{r}
+mgp_infrastructure_capture_correlations <- mgp_infrastructure_capture |>
+  summarise(
+    observations = n(),
+    pearson_correlation = cor(
+      mgp_bins,
+      mean_capture_rate,
+      method = "pearson"
+    ),
+    spearman_correlation = cor(
+      mgp_bins,
+      mean_capture_rate,
+      method = "spearman"
+    )
+  )
+
+mgp_infrastructure_capture_correlations
+```
+
+## 9.7 Comparative Analysis of Findings
+
+### 9.7.1 Comparative Summary Table
+
+```{r}
+mgp_final_comparison <- bind_rows(
+  mgp_correlations |>
+    mutate(
+      relationship = "Public Bins vs. Cumulative Tonnage",
+      geographic_level = "Borough"
+    ),
+  mgp_infrastructure_capture_correlations |>
+    mutate(
+      relationship = "Public Bins vs. Capture Rate",
+      geographic_level = "Borough"
+    ),
+  mgp_district_correlations |>
+    mutate(
+      relationship = "Collection Tonnage vs. Capture Rate",
+      geographic_level = "District-Month"
+    )
+) |>
+  select(
+    relationship,
+    geographic_level,
+    observations,
+    pearson_correlation,
+    spearman_correlation
+  )
+
+mgp_final_comparison
+```
+
+
+### 9.7.2 Comparative Visualization
+
+```{r}
+mgp_final_comparison |>
+  pivot_longer(
+    cols = c(pearson_correlation, spearman_correlation),
+    names_to = "correlation_type",
+    values_to = "coefficient"
+  ) |>
+  mutate(
+    correlation_type = recode(
+      correlation_type,
+      "pearson_correlation" = "Pearson",
+      "spearman_correlation" = "Spearman"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = relationship,
+      y = coefficient,
+      fill = correlation_type
+    )
+  ) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  geom_hline(
+    yintercept = 0,
+    color = "black"
+  ) +
+  geom_text(
+    aes(
+      label = sprintf("%.3f", coefficient),
+      hjust = if_else(coefficient < 0, 1.15, -0.15)
+    ),
+    position = position_dodge(width = 0.8),
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "Pearson" = "steelblue",
+      "Spearman" = "darkorange"
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(-1.1, 1.1),
+    breaks = seq(-1, 1, 0.25)
+  ) +
+  labs(
+    title = "Comparison of MGP Recycling Relationships",
+    subtitle = "Public infrastructure, collection quantity, and capture performance",
+    x = NULL,
+    y = "Correlation Coefficient",
+    fill = "Correlation Type",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+```
+
+
+
