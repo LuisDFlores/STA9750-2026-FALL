@@ -1,5 +1,1072 @@
 ---
-title: "Mini-Project Placeholder"
+title: "Where My People At?"
+author: "LuisDFlores"
+editor:
+    mode: source
+format:
+    html:
+        code-fold: true
+      
+execute:
+  message: false
+  warning: false
+  
+  
 ---
 
-This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
+The purpose of this project is to explore where the Mexican-American communities are concentrated across the US. Using population data from 2020-2024 American Community Survey data set to better understand where and how Mexican-American communities are distributed in different areas.
+
+### Data Acquisition - CBSA Population Breakdown
+
+I start by collecting Mexican and total population estimates across the United States. Having both population counts allows comparison across Mexican communities of different sizes. Using the tidy census package to obtain estimates of both the Mexican population and the total population across 935 Core-Based Statistical Areas (CBSAs). The results were saved locally through file caching to avoid unnecessary downloads and improve efficiency.
+
+```{r}
+library(tidyverse)
+library(tidycensus)
+library(fs)
+library(sf)
+library(gt)
+
+options(tigris_use_cache = TRUE)
+
+data_dir <- path("data", "mp03")
+
+if (!dir_exists(data_dir)) {
+  dir_create(data_dir, recurse = TRUE)
+}
+
+
+load_cbsa_data <- function() {
+
+  file_name <- path(data_dir, "cbsa_mexican_2024.gpkg")
+
+  if (!file_exists(file_name)) {
+
+    cbsa_data <- get_acs(
+      geography = "cbsa",
+      variables = c(
+        mexican = "B03001_004",
+        total = "B01003_001"
+      ),
+      year = 2024,
+      survey = "acs5",
+      output = "wide",
+      geometry = TRUE
+    )
+
+    write_sf(cbsa_data, file_name)
+  }
+
+  read_sf(file_name)
+}
+
+
+
+
+
+CBSA_DATA <- load_cbsa_data()
+
+```
+
+### Data Acquisition — NYC Tract Population Breakdown
+
+To get a closer look at NYC, I collected population data at the census tract level. This gives me a more detailed understanding of where Mexican-American communities live within the city using the 2020–2024 ACS data. This dataset will help us identify areas with significant Mexican-American populations and later examine how these communities relate to residential density.
+
+```{r}
+load_nyc_tract_data <- function() {
+
+  file_name <- path(data_dir, "nyc_tract_mexican_2024.gpkg")
+
+  if (!file_exists(file_name)) {
+
+    tract_data <- get_acs(
+      geography = "tract",
+      variables = c(
+        mexican = "B03001_004",
+        total = "B01003_001"
+      ),
+      state = "NY",
+      county = c("061", "047", "081", "005", "085"),
+      year = 2024,
+      survey = "acs5",
+      output = "wide",
+      geometry = TRUE
+    )
+
+    write_sf(tract_data, file_name)
+  }
+
+  read_sf(file_name)
+}
+
+NYC_TRACT_DATA <- load_nyc_tract_data()
+```
+
+The results confirm that all five boroughs are represented, with a total of 2,327 census tracts. Brooklyn has the most census tracts, followed by Queens.
+
+```{r}
+NYC_TRACT_DATA |>
+  st_drop_geometry() |>
+  mutate(county = str_sub(GEOID, 1, 5)) |>
+  count(county)
+```
+
+### Data Acquisition - NYC NTAs
+
+The original dataset contained 262 observations and 12 variables. I kept seven variables that were relevant to my analysis, including neighborhood names, boroughs, and geographic boundaries.
+
+```{r}
+load_nyc_nta <- function() {
+
+  data_dir <- path("data", "mp03")
+
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, recurse = TRUE)
+  }
+
+  zip_file <- path(data_dir, "nynta2020.zip")
+
+  # Check for an existing shapefile
+  shp_file <- list.files(
+    data_dir,
+    pattern = "^nynta2020\\.shp$",
+    recursive = TRUE,
+    full.names = TRUE
+  )
+
+  # Download and extract only if needed
+  if (length(shp_file) == 0) {
+
+    if (!file_exists(zip_file)) {
+
+      url <- "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/neighborhood-tabulation-areas/nynta2020_26d.zip"
+
+      download.file(url, zip_file, mode = "wb")
+    }
+
+    unzip(zip_file, exdir = data_dir)
+
+    shp_file <- list.files(
+      data_dir,
+      pattern = "^nynta2020\\.shp$",
+      recursive = TRUE,
+      full.names = TRUE
+    )
+  }
+
+  nta_data <- st_read(shp_file[1], quiet = TRUE) |>
+    select(
+      BoroCode,
+      BoroName,
+      CountyFIPS,
+      NTA2020,
+      NTAName,
+      NTAType,
+      geometry
+    )
+
+  return(nta_data)
+}
+
+NTA_DATA <- load_nyc_nta()
+```
+
+
+The map shows how NYC is divided into 262 Neighborhood Tabulation Areas across its five boroughs. These boundaries will help me visualize population differences at the neighborhood level later in the analysis.
+
+```{r}
+ggplot(NTA_DATA) +
+  geom_sf(
+    aes(fill = BoroName),
+    color = "white",
+    linewidth = 0.2
+  ) +
+  labs(
+    title = "New York City Neighborhood Tabulation Areas",
+    subtitle = "2020 Neighborhood Boundaries Across the Five Boroughs",
+    fill = "Borough",
+    caption = "Source: NYC Department of City Planning"
+  ) +
+  theme_minimal()
+```
+### Aggregating Tract Data to the NTA Level
+
+Before joining the two datasets, I needed to make sure their geographic coordinate systems matched. The output returned TRUE, confirming that both datasets now use the same coordinate system.
+
+```{r}
+st_crs(NYC_TRACT_DATA)$epsg
+st_crs(NTA_DATA)$epsg
+
+NYC_TRACT_DATA <- NYC_TRACT_DATA |>
+  st_transform(st_crs(NTA_DATA))
+
+st_crs(NYC_TRACT_DATA) == st_crs(NTA_DATA)
+```
+I joined the two datasets by assigning each census tract to the neighborhood with which it shared the largest geographic overlap. This allows me to group population estimates by neighborhood.
+
+```{r}
+TRACT_NTA_DATA <- NYC_TRACT_DATA |>
+  st_join(
+    NTA_DATA |> select(NTA2020),
+    join = st_intersects,
+    largest = TRUE,
+    left = TRUE
+  )
+```
+
+The join retained all 2,327 census tracts without creating any duplicates. However, three census tracts could not be matched to a neighborhood.
+
+```{r}
+TRACT_NTA_DATA |>
+  st_drop_geometry() |>
+  summarise(
+    observations = n(),
+    unique_tracts = n_distinct(GEOID),
+    unmatched_tracts = sum(is.na(NTA2020)),
+    missing_mexican = sum(is.na(mexicanE)),
+    missing_total = sum(is.na(totalE))
+  )
+```
+```{r}
+TRACT_NTA_DATA |>
+  st_drop_geometry() |>
+  filter(is.na(NTA2020)) |>
+  select(GEOID, NAME, mexicanE, totalE)
+```
+
+After looking at the three unmatched census tracts, I found that none contained residents. Removing these tracts from the neighborhood aggregation will not affect the population totals. 
+
+
+```{r}
+NTA_COUNTS <- TRACT_NTA_DATA |>
+  st_drop_geometry() |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarise(
+    mexican_population = sum(mexicanE),
+    total_population = sum(totalE),
+    census_tracts = n(),
+    .groups = "drop"
+  )
+
+dim(NTA_COUNTS)
+sum(NTA_COUNTS$census_tracts)
+```
+I grouped 2,324 census tracts into 262 NTAs to compare population counts at the neighborhood level. I connected the neighborhood population totals back to their geographic boundaries. The resulting dataset contains all 261 NTAs and can now be used to create population maps.
+
+```{r}
+NTA_POPULATION <- NTA_DATA |>
+  left_join(
+    NTA_COUNTS,
+    by = "NTA2020"
+  )
+dim(NTA_POPULATION)
+inherits(NTA_POPULATION, "sf")
+```
+```{r}
+NTA_POPULATION |>
+  st_drop_geometry() |>
+  filter(!is.na(mexican_population)) |>
+  slice_max(
+    mexican_population,
+    n = 15,
+    with_ties = FALSE
+  ) |>
+  ggplot(
+    aes(
+      x = reorder(NTAName, mexican_population),
+      y = mexican_population,
+      fill = BoroName
+    )
+  ) +
+  geom_col(width = 0.75) +
+  geom_text(
+    aes(label = scales::comma(mexican_population)),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.18))
+  ) +
+  labs(
+    title = "Where Mexican-American Communities Live in NYC",
+    subtitle = "Top 15 neighborhoods by estimated Mexican population",
+    x = NULL,
+    y = "Mexican Population",
+    fill = "Borough",
+    caption = "Source: 2020–2024 ACS and NYC Department of City Planning"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 11),
+    panel.grid.major.y = element_blank(),
+    legend.position = "bottom"
+  )
+```
+
+
+What stood out to me was the strong presence of Mexican-American communities in Queens and Brooklyn. Elmhurst has the largest estimated Mexican population, followed by Corona and Sunset Park West.
+
+```{r}
+NTA_POPULATION |>
+  st_drop_geometry() |>
+  filter(is.na(census_tracts)) |>
+  select(BoroName, NTA2020, NTAName, NTAType)
+```
+
+Hoffman & Swinburne Islands was the only NTA without a matched census tract. Since no population estimate was assigned to this area, I left its population value empty while preserving its geographic boundaries.
+
+```{r}
+tibble(
+  population = c("Mexican", "Total"),
+
+  before_aggregation = c(
+    sum(NYC_TRACT_DATA$mexicanE),
+    sum(NYC_TRACT_DATA$totalE)
+  ),
+
+  after_aggregation = c(
+    sum(NTA_POPULATION$mexican_population, na.rm = TRUE),
+    sum(NTA_POPULATION$total_population, na.rm = TRUE)
+  )
+) |>
+  mutate(
+    difference = after_aggregation - before_aggregation
+  )
+```
+
+Both population totals remained unchanged after aggregation, with 341,040 Mexican residents and 8,483,844 total NYC residents. This confirms that no residents were lost or double-counted during the process.
+
+### Data Acquisition: NYC PLUTO
+
+PLUTO stands for Primary Land Use Tax Lot Output. PLUTO contains information about NYC's properties, buildings and land.
+
+```{r}
+load_pluto_data <- function() {
+
+  file_name <- path(data_dir, "pluto.csv")
+
+  if (!file_exists(file_name)) {
+
+    url <- "https://data.cityofnewyork.us/resource/64uk-42ks.csv"
+
+    variables <- c(
+      "bbl", "borough", "bct2020", "landuse",
+      "lotarea", "bldgarea", "comarea", "resarea",
+      "officearea", "numfloors", "unitsres", "unitstotal"
+    )
+
+    limit <- 50000
+    offset <- 0
+    pages <- list()
+
+    repeat {
+
+      page_url <- paste0(
+        url,
+        "?$select=", paste(variables, collapse = ","),
+        "&$order=:id",
+        "&$limit=", limit,
+        "&$offset=", format(offset, scientific = FALSE, trim = TRUE)
+      )
+
+      page <- read_csv(
+        page_url,
+        col_types = cols(
+          bbl = col_character(),
+          borough = col_character(),
+          bct2020 = col_character(),
+          landuse = col_character(),
+          .default = col_double()
+        )
+      )
+
+      stop_for_problems(page)
+
+      pages[[length(pages) + 1]] <- page
+
+      cat("Downloaded:", offset + nrow(page), "rows\n")
+
+      if (nrow(page) < limit) {
+        break
+      }
+
+      offset <- offset + limit
+    }
+
+    pluto_data <- bind_rows(pages)
+
+    write_csv(pluto_data, file_name)
+  }
+
+  read_csv(
+    file_name,
+    col_types = cols(
+      bbl = col_character(),
+      borough = col_character(),
+      bct2020 = col_character(),
+      landuse = col_character(),
+      .default = col_double()
+    )
+  )
+}
+
+PLUTO_DATA <- load_pluto_data()
+
+```
+Since PLUTO is a large dataset, I downloaded the records in groups of 50,000 before combining them into one dataset. The final dataset contains 858,312 property records and 12 variables relevant to my analysis.
+
+```{r}
+PLUTO_DATA |>
+  filter(is.na(bct2020)) |>
+  group_by(borough) |>
+  summarise(
+    properties = n(),
+    residential_units = sum(unitsres, na.rm = TRUE),
+    residential_area = sum(resarea, na.rm = TRUE),
+    office_area = sum(officearea, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+```{r}
+PLUTO_DATA |>
+  group_by(missing_tract = is.na(bct2020)) |>
+  summarise(
+    properties = n(),
+    residential_units = sum(unitsres, na.rm = TRUE),
+    residential_area = sum(resarea, na.rm = TRUE),
+    office_area = sum(officearea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(
+    across(
+      properties:office_area,
+      ~ round(.x / sum(.x) * 100, 4),
+      .names = "{.col}_pct"
+    )
+  )
+```
+
+Properties with missing census tract identifiers represent only about 0.13% of the entire dataset. I decided to exclude these records from the census tract analysis while keeping them in the original dataset. Although the percentage is small, some housing and commercial information will be excluded.
+
+### Exploratory Data Analysis
+
+### Which NYC census tract has the most office floor area in NYC?
+
+```{r}
+TRACT_OFFICE_AREA <- PLUTO_DATA |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020, borough) |>
+  summarise(
+    total_office_area = sum(officearea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(total_office_area))
+
+TOP_OFFICE_TRACT <- TRACT_OFFICE_AREA |>
+  slice_head(n = 1)
+```
+
+The census tract with the most office floor area is `r TOP_OFFICE_TRACT$bct2020`, located in `r TOP_OFFICE_TRACT$borough`, with approximately `r scales::comma(TOP_OFFICE_TRACT$total_office_area)`  square feet of office space.
+
+### Which NYC NTA has the most residential units?
+
+To identify which NYC neighborhood contains the most residential units, I connected PLUTO property records to their corresponding census tracts and Neighborhood Tabulation Areas.
+
+```{r}
+TRACT_LOOKUP <- TRACT_NTA_DATA |>
+  st_drop_geometry() |>
+  mutate(
+    borough_code = case_when(
+      str_sub(GEOID, 1, 5) == "36061" ~ "1",
+      str_sub(GEOID, 1, 5) == "36005" ~ "2",
+      str_sub(GEOID, 1, 5) == "36047" ~ "3",
+      str_sub(GEOID, 1, 5) == "36081" ~ "4",
+      str_sub(GEOID, 1, 5) == "36085" ~ "5"
+    ),
+    bct2020 = paste0(borough_code, str_sub(GEOID, -6))
+  ) |>
+  select(bct2020, NTA2020)
+
+NTA_HOUSING <- PLUTO_DATA |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarise(
+    residential_units = sum(unitsres, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(TRACT_LOOKUP, by = "bct2020") |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarise(
+    residential_units = sum(residential_units),
+    .groups = "drop"
+  ) |>
+  left_join(
+    NTA_DATA |>
+      st_drop_geometry() |>
+      select(NTA2020, NTAName, BoroName),
+    by = "NTA2020"
+  ) |>
+  arrange(desc(residential_units))
+
+TOP_RESIDENTIAL_NTA <- NTA_HOUSING |>
+  slice_head(n = 1)
+```
+
+The neighborhood with the most residential units is `r TOP_RESIDENTIAL_NTA$NTAName` in `r TOP_RESIDENTIAL_NTA$BoroName`, containing `r scales::comma(TOP_RESIDENTIAL_NTA$residential_units)` residential units.
+
+### Which NYC census tract has the highest population density, measured as population per square foot of residential space? 
+
+To better understand residential density across NYC, I compared the population of each census tract to its residential square footage and number of residential units.
+
+```{r}
+TRACT_HOUSING <- PLUTO_DATA |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarise(
+    residential_area = sum(resarea, na.rm = TRUE),
+    residential_units = sum(unitsres, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+TRACT_DENSITY <- TRACT_NTA_DATA |>
+  st_drop_geometry() |>
+  left_join(
+    TRACT_LOOKUP,
+    by = c("NTA2020"),
+    relationship = "many-to-many"
+  ) |>
+  filter(
+    str_sub(bct2020, -6) == str_sub(GEOID, -6),
+    str_sub(bct2020, 1, 1) == case_when(
+      str_sub(GEOID, 1, 5) == "36061" ~ "1",
+      str_sub(GEOID, 1, 5) == "36005" ~ "2",
+      str_sub(GEOID, 1, 5) == "36047" ~ "3",
+      str_sub(GEOID, 1, 5) == "36081" ~ "4",
+      str_sub(GEOID, 1, 5) == "36085" ~ "5"
+    )
+  ) |>
+  left_join(TRACT_HOUSING, by = "bct2020") |>
+  mutate(
+    population_per_sqft = if_else(
+      residential_area > 0,
+      totalE / residential_area,
+      NA_real_
+    ),
+    population_per_unit = if_else(
+      residential_units > 0,
+      totalE / residential_units,
+      NA_real_
+    )
+  )
+
+TOP_DENSITY_AREA <- TRACT_DENSITY |>
+  filter(!is.na(population_per_sqft)) |>
+  slice_max(population_per_sqft, n = 1, with_ties = FALSE)
+
+TOP_DENSITY_UNIT <- TRACT_DENSITY |>
+  filter(!is.na(population_per_unit)) |>
+  slice_max(population_per_unit, n = 1, with_ties = FALSE)
+```
+
+When measuring population density by residential square
+footage, census tract `r TOP_DENSITY_AREA$GEOID` ranks
+highest with approximately
+`r round(TOP_DENSITY_AREA$population_per_sqft, 4)`
+residents per square foot.
+
+When measuring density by residential units, census tract
+`r TOP_DENSITY_UNIT$GEOID` ranks highest with approximately
+`r round(TOP_DENSITY_UNIT$population_per_unit, 2)`
+residents per residential unit.
+
+The highest-ranked census tract
+`r ifelse(TOP_DENSITY_AREA$GEOID == TOP_DENSITY_UNIT$GEOID, "remains the same", "changes")`
+depending on how residential density is measured.
+
+### What 5 metro areas, other than NYC, have the largest share of population that identify with your ancestry of interest?
+
+I calculated the percentage of Mexican residents each metro area.
+
+```{r}
+TOP_MEXICAN_METROS <- CBSA_DATA |>
+  st_drop_geometry() |>
+  filter(
+    str_detect(NAME, " Metro Area$"),
+    !str_detect(NAME, "^New York-Newark"),
+    totalE > 0,
+    !is.na(mexicanE)
+  ) |>
+  mutate(
+    mexican_share = mexicanE / totalE
+  ) |>
+  arrange(desc(mexican_share)) |>
+  slice_head(n = 5)
+
+TOP_MEXICAN_METROS |>
+  select(NAME, mexicanE, totalE, mexican_share) |>
+  gt() |>
+  tab_header(
+    title = "Top Five Metropolitan Areas by Mexican Population Share",
+    subtitle = "Excluding the New York Metropolitan Area"
+  ) |>
+  cols_label(
+    NAME = "Metropolitan Area",
+    mexicanE = "Mexican Population",
+    totalE = "Total Population",
+    mexican_share = "Mexican Population Share"
+  ) |>
+  fmt_number(
+    columns = c(mexicanE, totalE),
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = mexican_share,
+    decimals = 2
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2020–2024 American Community Survey"
+  )
+```
+
+Rather than comparing the total Mexican population of each metropolitan area, I compared the percentage of residents who identify as Mexican.
+
+### Describe the distribution of ancestries in a large non-NYC city of your choosing from the previous question.
+
+After identifying the metropolitan areas with the largest Mexican population shares, I wanted to take a closer look at one of these communities. I selected the most populated metropolitan area from the previous question to better understand how Mexican heritage compares with other cultural backgrounds.
+
+```{r}
+SELECTED_METRO <- TOP_MEXICAN_METROS |>
+  slice_max(totalE, n = 1, with_ties = FALSE)
+
+load_ancestry_data <- function() {
+
+  file_name <- path(data_dir, "metro_ancestry_2024.rds")
+
+  if (!file_exists(file_name)) {
+
+    ancestry_data <- get_acs(
+      geography = "cbsa",
+      variables = c(
+        Mexican = "B03001_004",
+        `Puerto Rican` = "B03001_005",
+        Cuban = "B03001_006",
+        Dominican = "B03001_007",
+        German = "B04006_042",
+        Irish = "B04006_049",
+        English = "B04006_036",
+        Italian = "B04006_051",
+        American = "B04006_005"
+      ),
+      year = 2024,
+      survey = "acs5",
+      geometry = FALSE
+    )
+
+    saveRDS(ancestry_data, file_name)
+  }
+
+  readRDS(file_name)
+}
+
+ANCESTRY_DATA <- load_ancestry_data()
+
+METRO_ANCESTRY <- ANCESTRY_DATA |>
+  filter(GEOID == SELECTED_METRO$GEOID) |>
+  mutate(
+    population_share = estimate / SELECTED_METRO$totalE
+  ) |>
+  arrange(desc(population_share))
+
+METRO_ANCESTRY |>
+  select(variable, estimate, population_share) |>
+  gt() |>
+  tab_header(
+    title = "Cultural Backgrounds of Selected Metro Area",
+    subtitle = SELECTED_METRO$NAME
+  ) |>
+  cols_label(
+    variable = "Ancestry or Origin",
+    estimate = "Estimated Population",
+    population_share = "Population Share"
+  ) |>
+  fmt_number(
+    columns = estimate,
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = population_share,
+    decimals = 2
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2020–2024 American Community Survey"
+  ) |>
+  tab_source_note(
+    source_note = "Selected groups may overlap; percentages do not necessarily sum to 100%."
+  )
+```
+
+This highlights how strongly Mexican heritage is represented in  McAllen-Edinburg-Mission, Texas compared to the other groups examined.
+
+### As a percentage of all US residents who identify with your ancestry of interest, how many live in NY and how many live in other major metro areas?
+
+Comparing how much of the country's Mexican population lives in New York compared to other major metropolitan areas.
+
+```{r}
+load_national_population <- function() {
+
+  file_name <- path(data_dir, "national_mexican_2024.rds")
+
+  if (!file_exists(file_name)) {
+
+    national_data <- get_acs(
+      geography = "us",
+      variables = "B03001_004",
+      year = 2024,
+      survey = "acs5"
+    )
+
+    ny_data <- get_acs(
+      geography = "state",
+      state = "NY",
+      variables = "B03001_004",
+      year = 2024,
+      survey = "acs5"
+    )
+
+    population_data <- list(
+      national = national_data,
+      new_york = ny_data
+    )
+
+    saveRDS(population_data, file_name)
+  }
+
+  readRDS(file_name)
+}
+
+NATIONAL_DATA <- load_national_population()
+
+US_MEXICAN <- NATIONAL_DATA$national$estimate
+NY_MEXICAN <- NATIONAL_DATA$new_york$estimate
+
+NY_METRO <- CBSA_DATA |>
+  st_drop_geometry() |>
+  filter(
+    str_detect(NAME, "^New York-Newark"),
+    str_detect(NAME, " Metro Area$")
+  ) |>
+  mutate(
+    national_share = mexicanE / US_MEXICAN
+  )
+
+MAJOR_MEXICAN_METROS <- CBSA_DATA |>
+  st_drop_geometry() |>
+  filter(
+    str_detect(NAME, " Metro Area$"),
+    !str_detect(NAME, "^New York-Newark")
+  ) |>
+  slice_max(mexicanE, n = 5, with_ties = FALSE) |>
+  mutate(
+    national_share = mexicanE / US_MEXICAN
+  )
+
+METRO_SUMMARY <- MAJOR_MEXICAN_METROS |>
+  mutate(
+    description = paste0(
+      NAME, " (",
+      scales::percent(national_share, accuracy = 0.01),
+      ")"
+    )
+  ) |>
+  pull(description) |>
+  paste(collapse = "; ")
+```
+
+In the US, approximately `r scales::comma(US_MEXICAN)` residents identify as Mexican.
+
+New York State accounts for `r scales::percent(NY_MEXICAN / US_MEXICAN, accuracy = 0.01)` of this population, while the New York metropolitan area accounts for `r scales::percent(NY_METRO$national_share, accuracy = 0.01)`.
+
+Outside the New York metro area, the five metropolitan areas with the largest Mexican populations and their respective shares of the national Mexican population are: `r METRO_SUMMARY`.
+
+### Do we observe a roughly linear relationship between population and housing (units or area) across NYC tracts or is the relationship more complex?
+
+I wanted to see whether census tracts with more housing naturally have larger populations. Comparing population with both residential units and residential square footage allows us to understand whether the amount of available housing alone explains how densely populated an area is.
+
+```{r}
+TRACT_DENSITY |>
+  select(totalE, residential_units, residential_area) |>
+  pivot_longer(
+    cols = c(residential_units, residential_area),
+    names_to = "housing_measure",
+    values_to = "housing"
+  ) |>
+  filter(!is.na(housing), housing > 0) |>
+  mutate(
+    housing_measure = recode(
+      housing_measure,
+      residential_units = "Residential Units",
+      residential_area = "Residential Square Footage"
+    )
+  ) |>
+  ggplot(aes(x = housing, y = totalE)) +
+  geom_point(
+    alpha = 0.35,
+    color = "steelblue",
+    size = 1.5
+  ) +
+  geom_smooth(
+    method = "lm",
+    color = "darkred",
+    se = FALSE
+  ) +
+  facet_wrap(
+    ~ housing_measure,
+    scales = "free_x"
+  ) +
+  scale_x_continuous(labels = scales::comma) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Does More Housing Mean More Residents?",
+    subtitle = "Comparing housing and population across NYC census tracts",
+    x = "Amount of Housing",
+    y = "Total Population",
+    caption = "Source: 2020–2024 ACS and NYC PLUTO"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+Some areas with similar amounts of housing have noticeably different population sizes. Household size and living arrangements may  influence population density across NYC.
+
+### What are the NTAs with highest buildings? 
+
+Looking at the maximum number of floors within each NTA, I can identify where the city's tallest buildings are.
+
+```{r}
+TALLEST_NTAS <- PLUTO_DATA |>
+  filter(
+  !is.na(bct2020),
+  !is.na(numfloors),
+  numfloors > 0,
+  numfloors <= 150
+) |>
+  left_join(TRACT_LOOKUP, by = "bct2020") |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarise(
+    max_floors = max(numfloors),
+    .groups = "drop"
+  ) |>
+  left_join(
+    NTA_DATA |>
+      st_drop_geometry() |>
+      select(NTA2020, NTAName, BoroName),
+    by = "NTA2020"
+  ) |>
+  arrange(desc(max_floors)) |>
+  slice_head(n = 3)
+
+TALLEST_SUMMARY <- TALLEST_NTAS |>
+  mutate(
+    description = paste0(
+      NTAName, " (", max_floors, " floors)"
+    )
+  ) |>
+  pull(description) |>
+  paste(collapse = "; ")
+```
+
+The three neighborhoods containing the tallest buildings
+in NYC are `r TALLEST_SUMMARY`.
+
+### Visualize how population density varies across NYC?
+
+Visualizing differences to better understand where residents are most concentrated throughout the five boroughs.
+
+```{r}
+NYC_DENSITY_MAP <- NYC_TRACT_DATA |>
+  mutate(
+    area_sq_miles = as.numeric(
+      units::set_units(st_area(NYC_TRACT_DATA), "mi^2")
+    ),
+    population_density = if_else(
+      area_sq_miles > 0,
+      totalE / area_sq_miles,
+      NA_real_
+    )
+  )
+
+ggplot(NYC_DENSITY_MAP) +
+  geom_sf(
+    aes(fill = population_density),
+    color = NA
+  ) +
+  scale_fill_viridis_c(
+    option = "magma",
+    direction = -1,
+    trans = "sqrt",
+    labels = scales::comma,
+    na.value = "grey90"
+  ) +
+  labs(
+    title = "Where Is NYC Most Densely Populated?",
+    subtitle = "Population density across NYC census tracts",
+    fill = "Residents per\nsquare mile",
+    caption = "Source: 2020–2024 American Community Survey"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 11),
+    legend.position = "right"
+  )
+```
+Staten Island appears less densely populated compared to manhattan and others.
+
+### How many New Yorkers live in areas that could be described as ‘primarily commercial’? 
+
+```{r}
+COMMERCIAL_TRACTS <- PLUTO_DATA |>
+  filter(!is.na(bct2020)) |>
+  group_by(bct2020) |>
+  summarise(
+    commercial_area = sum(comarea, na.rm = TRUE),
+    building_area = sum(bldgarea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  filter(building_area > 0) |>
+  mutate(
+    commercial_share = commercial_area / building_area
+  ) |>
+  filter(commercial_share > 0.50) |>
+  inner_join(
+    TRACT_DENSITY |>
+      select(bct2020, GEOID, totalE),
+    by = "bct2020",
+    relationship = "one-to-one"
+  )
+
+COMMERCIAL_POPULATION <- sum(
+  COMMERCIAL_TRACTS$totalE,
+  na.rm = TRUE
+)
+
+COMMERCIAL_POPULATION_SHARE <- COMMERCIAL_POPULATION /
+  sum(NYC_TRACT_DATA$totalE, na.rm = TRUE)
+```
+
+Approximately `r scales::comma(COMMERCIAL_POPULATION)` New Yorkers live across `r nrow(COMMERCIAL_TRACTS)` primarily commercial census tracts. This represents approximately `r scales::percent(COMMERCIAL_POPULATION_SHARE, accuracy = 0.01)` of NYC's total population.
+
+## New Colossus
+
+### Mexican-American Communities taking over America?
+
+When people think of Mexican-American communities in the United States, California and Texas are probably the first places that come to mind. However, the Mexican-American presence extends far beyond the southern border. From the Pacific Northwest to the busy streets of New York City, Mexican-Americans have established communities throughout the country. With nearly 38 million people identifying as Mexican in the United States, the question is not whether Mexican-Americans are here, but where they have made their homes and how they got there.
+
+```{r}
+NTA_MEXICAN_MAP <- NTA_POPULATION |>
+  mutate(
+    mexican_share = if_else(
+      total_population > 0,
+      mexican_population / total_population,
+      NA_real_
+    )
+  )
+
+ggplot(NTA_MEXICAN_MAP) +
+  geom_sf(
+    aes(fill = mexican_share),
+    color = "white",
+    linewidth = 0.1
+  ) +
+  scale_fill_viridis_c(
+    option = "magma",
+    direction = -1,
+    labels = scales::percent,
+    na.value = "grey90"
+  ) +
+  labs(
+    title = "Mexican-American Communities in NYC",
+    subtitle = "Mexican population share by neighborhood",
+    fill = "Mexican\nPopulation Share",
+    caption = "Source: 2020–2024 ACS and NYC Department of City Planning"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 11),
+    legend.position = "right"
+  )
+```
+### Mexican-Americans: We're Here, and We're Everywhere
+
+The map shows that Mexican-American communities are not evenly distributed across NYC. Higher concentrations can be seen in parts of Queens, Brooklyn, and the Bronx. Mexican residents make up approximately 4.02% of NYC's total population, but their presence is much more noticeable in certain neighborhoods, such as Elmhurst, Corona, and Sunset Park. Rather than being concentrated in one particular borough, Mexican-American communities have established themselves in different parts of the city, contributing to the cultural diversity of NYC through their food, music and kindness.
+
+
+### Mexican-American Communities Across the United States
+
+```{r}
+US_MEXICAN_MAP <- CBSA_DATA |>
+  filter(
+    str_detect(NAME, " Metro Area$"),
+    totalE > 0
+  ) |>
+  mutate(
+    mexican_share = mexicanE / totalE
+  ) |>
+  st_transform(4326)
+
+ggplot() +
+  borders(
+    "state",
+    fill = "grey95",
+    colour = "grey70"
+  ) +
+  geom_sf(
+    data = US_MEXICAN_MAP,
+    aes(fill = mexican_share),
+    color = NA
+  ) +
+  scale_fill_viridis_c(
+    option = "magma",
+    direction = -1,
+    labels = scales::percent,
+    na.value = "grey90"
+  ) +
+  coord_sf(
+    xlim = c(-125, -66),
+    ylim = c(24, 50),
+    expand = FALSE
+  ) +
+  labs(
+    title = "Mexican-American Communities Across the United States",
+    subtitle = "Mexican population share by metropolitan area",
+    fill = "Mexican\nPopulation Share",
+    caption = "Source: 2020–2024 American Community Survey"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 11),
+    legend.position = "right"
+  )
+```
+### Mexican-Americans: Here to Stay
+
+I expected California and Texas to have high concentrations of Mexican-American communities because of their proximity to Mexico. Eagle Pass, Texas, particularly stood out, with approximately 91.17% of its metropolitan population identifying as Mexican. What I found interesting was how these communities are also scattered throughout the western United States, especially in states like Washington, Oregon, and Idaho. This shows that the Mexican-American presence extends far beyond the states bordering Mexico. They continue to search new opportunities accross the country. With such an ambitious culture, its no surprise they continue to expand for new opportunities.
+
+Looking at the numbers, it is clear that Mexican-Americans have made a home for themselves far beyond the Mexican border. Los Angeles alone accounts for approximately 11.49% of the country's Mexican population, while NYC is home to over 341,000 Mexican residents. This presence has deep historical roots as the United States claimed Mexican Territory. Generations of migration, employment opportunities, and family connections have helped shape these communities across the country.They are not simply a community living in America; they are part of what makes America what it is today.
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+ChatGPT was used to help write the code in this project, but all non-code text was generated without the use of any Generative AI tools. Additionally, ChatGPT was used to provide additional background information on the topic and to brainstorm ideas for the final open-ended prompt.
+
+:::
