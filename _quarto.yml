@@ -25,6 +25,8 @@ website:
             text: Mini-Project 3
           - href: mp04.qmd
             text: Mini-Project 4
+            href: individual_report.qmd
+            text: Individual_report
 
 format:
   html:

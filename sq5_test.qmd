@@ -1628,5 +1628,518 @@ mgp_final_comparison |>
 
 ```
 
+Based on our results, boroughs with more public MGP recycling
+bins did not necessarily collect more recyclable materials.
+The Pearson correlation of -0.2986 showed a weak negative
+relationship, while the Spearman correlation of 0 showed no
+rank-based relationship.
+
+We noticed a similar pattern when looking at annual collection
+data from 2013 to 2025, where the average Pearson correlation
+was -0.2918. Even when looking at the most recent 12 months,
+the correlation remained weak and negative at -0.3604.
+
+One possible explanation is that the number of public recycling
+bins is only one of many factors that may influence how much
+recycling a borough collects. Differences in population size,
+waste generation, and residential recycling habits may also
+play a role.
+
+It is also important to consider that our recycling bin data
+comes from a single snapshot in 2026. We do not know how the
+number of bins changed over the years, which makes it difficult
+to determine how public recycling infrastructure may have
+influenced historical collection totals.
+
+###making data to NYC DATA
+
+```{R}
+dsny_clean <- dsny_clean |>
+  mutate(
+    map_district_id = borough_id * 100 +
+      as.integer(communitydistrict)
+  )
+```
+
+```{R}
+bins_clean <- bins_clean |>
+  mutate(
+    borough_id = case_when(
+      borough == "Manhattan" ~ 1,
+      borough == "Bronx" ~ 2,
+      borough == "Brooklyn" ~ 3,
+      borough == "Queens" ~ 4,
+      borough == "Staten Island" ~ 5
+    ),
+    communitydistrict = as.integer(
+      str_extract(dsny_district, "[0-9]+$")
+    ),
+    map_district_id = borough_id * 100 +
+      communitydistrict
+  )
+```
+
+```{R}
+bins_clean |>
+  distinct(
+    borough,
+    dsny_district,
+    map_district_id
+  ) |>
+  arrange(map_district_id) |>
+  print(n = Inf)
+```
+
+```{R}
+bins_by_district <- bins_clean |>
+  group_by(borough, map_district_id) |>
+  summarise(
+    mgp_bins = sum(mgp_bins, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+bins_by_district
+
+```
+
+```{R}
+mgp_by_district <- dsny_clean |>
+  filter(
+    month >= as.Date("2012-06-01"),
+    month <= as.Date("2026-08-01")
+  ) |>
+  group_by(borough, map_district_id) |>
+  summarise(
+    mgp_tons = sum(
+      mgptonscollected,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+mgp_by_district
+```
+
+```{R}
+install.packages("sf")
+```
+
+```{R}
+library(sf)
+
+nyc_districts <- st_read(
+  "https://data.cityofnewyork.us/resource/5crt-au7u.geojson",
+  quiet = TRUE
+)
+
+glimpse(nyc_districts)
+```
+
+```{R}
+nyc_districts <- nyc_districts |>
+  mutate(
+    map_district_id = as.integer(boro_cd)
+  ) |>
+  filter(
+    map_district_id %in% mgp_by_district$map_district_id
+  ) |>
+  st_transform(crs = 2263)
+
+glimpse(nyc_districts)
+```
+
+```{R}
+nyc_bins_map <- nyc_districts |>
+  left_join(
+    bins_by_district,
+    by = "map_district_id"
+  )
+
+glimpse(nyc_bins_map)
+```
+
+```{R}
+nyc_mgp_map <- nyc_districts |>
+  left_join(
+    mgp_by_district,
+    by = "map_district_id"
+  )
+
+glimpse(nyc_mgp_map)
+```
+
+```{R}
+nyc_bins_map |>
+  st_drop_geometry() |>
+  summarise(
+    total_districts = n_distinct(map_district_id),
+    districts_with_data = sum(!is.na(mgp_bins)),
+    districts_without_data = sum(is.na(mgp_bins)),
+    total_mgp_bins = sum(mgp_bins, na.rm = TRUE),
+    totals_match = total_mgp_bins ==
+      sum(bins_by_district$mgp_bins, na.rm = TRUE)
+  )
+```
+
+```{R}
+nyc_mgp_map |>
+  st_drop_geometry() |>
+  summarise(
+    total_districts = n_distinct(map_district_id),
+    districts_with_data = sum(!is.na(mgp_tons)),
+    districts_without_data = sum(is.na(mgp_tons)),
+    total_mgp_tons = sum(mgp_tons, na.rm = TRUE),
+    totals_match = near(
+      total_mgp_tons,
+      sum(mgp_by_district$mgp_tons, na.rm = TRUE)
+    )
+  )
+```
+
+```{R}
+public_bins_plot <- ggplot(nyc_bins_map) +
+  geom_sf(
+    aes(fill = mgp_bins),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  geom_sf_text(
+    aes(label = mgp_bins),
+    size = 3,
+    color = "black",
+    fontface = "bold",
+    na.rm = TRUE
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    direction = -1,
+    na.value = "grey90",
+    name = "MGP Bins"
+  ) +
+  labs(
+    title = "Public MGP Recycling Bins Across NYC",
+    subtitle = "Distribution by Community District, 2026",
+    caption = paste(
+      "Source: NYC Open Data, Public Recycling Bins",
+      "\nGray districts indicate no recorded data."
+    )
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16
+    ),
+    plot.subtitle = element_text(size = 11),
+    plot.caption = element_text(size = 8),
+    legend.position = "right"
+  )
+
+public_bins_plot
+```
+
+```{R}
+mgp_collection_plot <- ggplot(nyc_mgp_map) +
+  geom_sf(
+    aes(fill = mgp_tons),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    direction = -1,
+    labels = scales::comma,
+    name = "MGP Tons"
+  ) +
+  labs(
+    title = "MGP Recycling Collection Across NYC",
+    subtitle = "Cumulative collection, June 2012–August 2026",
+    caption = "Source: NYC Open Data, DSNY Monthly Tonnage Data"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16
+    ),
+    plot.subtitle = element_text(size = 11),
+    plot.caption = element_text(size = 8),
+    legend.position = "right"
+  )
+
+mgp_collection_plot
+```
+
+```{R}
+library(patchwork)
+
+combined_nyc_maps <-
+  public_bins_plot + mgp_collection_plot +
+  plot_layout(ncol = 2) +
+  plot_annotation(
+    title = "NYC Recycling Infrastructure and Collection",
+    subtitle = "Comparing public MGP bin availability with historical recycling collection",
+    theme = theme(
+      plot.title = element_text(
+        size = 20,
+        face = "bold"
+      ),
+      plot.subtitle = element_text(size = 12)
+    )
+  )
+
+combined_nyc_maps
+```
+
+```{R}
+ggsave(
+  "SQ5_NYC_Combined_Maps.png",
+  plot = combined_nyc_maps,
+  width = 14,
+  height = 8,
+  dpi = 300,
+  bg = "white"
+)
+```
+
+```{R}
+ggsave(
+  "SQ5_Public_Bins_Map.png",
+  public_bins_plot,
+  width = 8,
+  height = 8,
+  dpi = 300,
+  bg = "white"
+)
+
+ggsave(
+  "SQ5_MGP_Collection_Map.png",
+  mgp_collection_plot,
+  width = 8,
+  height = 8,
+  dpi = 300,
+  bg = "white"
+)
+```
+
+```{r}
+mgp_capture_by_borough <- mgp_district_combined |>
+  group_by(borough) |>
+  summarise(
+    mean_capture_rate = mean(
+      mgp_capture_rate,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+mgp_capture_by_borough
+```
 
 
+```{r}
+capture_heatmap <- ggplot(
+  mgp_capture_by_borough,
+  aes(
+    x = "July 2015–June 2019",
+    y = borough,
+    fill = mean_capture_rate
+  )
+) +
+  geom_tile() +
+  geom_text(
+    aes(
+      label = scales::label_number(
+        accuracy = 0.1,
+        suffix = "%"
+      )(mean_capture_rate),
+      color = mean_capture_rate >
+        mean(mean_capture_rate, na.rm = TRUE)
+    ),
+    size = 4
+  ) +
+  scale_color_manual(
+    values = c("FALSE" = "white", "TRUE" = "black"),
+    guide = "none"
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    labels = scales::label_number(
+      accuracy = 1,
+      suffix = "%"
+    ),
+    name = "Capture Rate"
+  ) +
+  labs(
+    title = "NYC MGP Capture Rates by Borough",
+    subtitle = "Mean capture rate, July 2015–June 2019",
+    x = NULL,
+    y = "Borough",
+    caption = "Source: NYC Open Data, DSNY Recycling Diversion and Capture Rates"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank()
+  )
+
+capture_heatmap
+```
+
+
+```{r}
+bubble_data <- bins_by_borough |>
+  select(borough, mgp_bins) |>
+  left_join(
+    mgp_collection_by_borough |>
+      select(borough, mgp_tons),
+    by = "borough"
+  ) |>
+  left_join(
+    mgp_capture_by_borough |>
+      select(borough, mean_capture_rate),
+    by = "borough"
+  )
+
+bubble_data
+```
+
+```{r}
+ggplot(
+  bubble_data,
+  aes(
+    x = mgp_bins,
+    y = mean_capture_rate,
+    size = mgp_tons,
+    label = borough
+  )
+) +
+  geom_point(alpha = 0.8) +
+  geom_text(
+    nudge_y = 0.015,
+    size = 4
+  ) +
+  scale_y_continuous(
+    labels = scales::percent
+  ) +
+  scale_size_continuous(
+    labels = scales::comma,
+    name = "MGP tons collected"
+  ) +
+  labs(
+    title = "Public Recycling Bins, Capture Rates, and MGP Collection",
+    subtitle = "Comparing infrastructure, recycling effectiveness, and collection outcomes across NYC boroughs",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Mean MGP Capture Rate",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+bubble_plot <- ggplot(
+  bubble_data,
+  aes(
+    x = mgp_bins,
+    y = mean_capture_rate,
+    size = mgp_tons,
+    color = borough
+  )
+) +
+  geom_point(alpha = 0.75) +
+  geom_text(
+    aes(label = borough),
+    nudge_y = 2.5,
+    size = 4,
+    color = "black",
+    fontface = "bold",
+    show.legend = FALSE
+  ) +
+  scale_x_continuous(
+    breaks = seq(20, 160, 20),
+    limits = c(15, 175)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_number(suffix = "%"),
+    breaks = seq(50, 85, 5),
+    limits = c(48, 86)
+  ) +
+  scale_size_area(
+    max_size = 15,
+    labels = scales::label_number(scale = 0.000001, 
+                                  suffix = "M"),
+    name = "MGP tons collected"
+  ) +
+  guides(color = "none") +
+  labs(
+    title = "NYC Recycling Infrastructure and Performance",
+    subtitle = "Bubble size represents cumulative MGP collection",
+    x = "Number of Public MGP Recycling Bins",
+    y = "Mean MGP Capture Rate",
+    caption = "Source: NYC Open Data, DSNY"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(size = 11),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.title = element_text(size = 10)
+  )
+
+bubble_plot
+```
+
+```{r}
+mgp_capture_map_data <- mgp_district_combined |>
+  mutate(
+    map_district_id = as.integer(district_id)
+  ) |>
+  group_by(map_district_id) |>
+  summarise(
+    mean_capture_rate = mean(
+      mgp_capture_rate,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+nyc_capture_map <- nyc_districts |>
+  left_join(
+    mgp_capture_map_data,
+    by = "map_district_id"
+  )
+
+capture_rate_plot <- ggplot(nyc_capture_map) +
+  geom_sf(
+    aes(fill = mean_capture_rate),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    direction = -1,
+    labels = scales::label_number(
+      accuracy = 1,
+      suffix = "%"
+    ),
+    name = "Capture Rate",
+    na.value = "grey90"
+  ) +
+  labs(
+    title = "MGP Capture Rates Across NYC",
+    subtitle = "Mean capture rate, July 2015–June 2019",
+    caption = "Source: NYC Open Data, DSNY Recycling Diversion and Capture Rates"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16
+    ),
+    plot.subtitle = element_text(size = 11),
+    plot.caption = element_text(size = 8),
+    legend.position = "right"
+  )
+
+capture_rate_plot
+```
