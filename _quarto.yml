@@ -23,10 +23,9 @@ website:
             text: Mini-Project 2
           - href: mp03.qmd
             text: Mini-Project 3
-          - href: mp04.qmd
-            text: Mini-Project 4
-            href: individual_report.qmd
-            text: Individual_report
+          - href: individual_report.qmd
+            text: Individual-Report
+            
 
 format:
   html:

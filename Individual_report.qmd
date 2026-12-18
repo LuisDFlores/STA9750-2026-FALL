@@ -8,7 +8,7 @@ format:
 ---
 
 
-# Introduction
+# The dilemma at hand
 
 New York City, home to millions of New Yorkers encounters a dilemma. Waste management. The amount of waste generated remains an ongoing environmental challenge. As the city continues to grow, there needs to be an improvement on how we manage our waste and reduce the amount of recyclable materials that end up on landfill. Although we all know we have to do our part and reduce,reuse recycle, how effectively are we actually recycling?
 
@@ -29,6 +29,7 @@ Four data sets were used to provide historical collection, capture rates and rec
 - **NYC Community Districts:** Provides geographic boundaries for mapping recycling infrastructure and performance.
 
 ```{r}
+#| include: false
 library(tidyverse)
 library(sf)
 library(patchwork)
@@ -58,9 +59,12 @@ nyc_districts <- st_read(
 
 Before combining the datasets, it is important to understand their size, structure, and the quality of the information available. This will help identify any issues that could affect the accuracy of our analysis.
 
-## Dataset Dimensions
 
 ```{r}
+#| echo: false
+#| message: false
+library(gt)
+
 tibble(
   dataset = c(
     "DSNY Monthly Tonnage",
@@ -80,27 +84,38 @@ tibble(
     ncol(recycling_capture_rates),
     ncol(nyc_districts)
   )
-)
+) |>
+  gt() |>
+  tab_header(
+    title = md("**Overview of Datasets**"),
+    subtitle = "Dataset dimensions before cleaning"
+  ) |>
+  cols_label(
+    dataset = "Dataset",
+    rows = "Observations",
+    columns = "Variables"
+  ) |>
+  fmt_integer(
+    columns = c(rows, columns),
+    use_seps = TRUE
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    row.striping.include_table_body = TRUE,
+    table.font.size = px(14),
+    data_row.padding = px(10)
+  )
 ```
 
-## Dataset Structure
+
+
 
 ```{r}
-glimpse(dsny_data)
-glimpse(public_recycling_bins)
-glimpse(recycling_capture_rates)
-glimpse(nyc_districts)
-```
+#| echo: false
+#| message: false
+library(gt)
 
-Examining the structure of each dataset allows us to identify the available variables, their data types, and the information that may require cleaning before the datasets can be combined.
-
-## Missing Values
-
-We examine the number and percentage of missing values in each data set to identify potential limitations before conducting further analysis.
-
-```{r}
 missing_summary <- function(data) {
-
   data |>
     summarise(
       across(
@@ -121,31 +136,52 @@ missing_summary <- function(data) {
     ) |>
     arrange(desc(missing_percent))
 }
+
+bind_rows(
+  "DSNY Monthly Tonnage" = missing_summary(dsny_data),
+  "Public Recycling Bins" = missing_summary(public_recycling_bins),
+  "Recycling Diversion and Capture Rates" = missing_summary(recycling_capture_rates),
+  .id = "dataset"
+) |>
+  gt(groupname_col = "dataset") |>
+  tab_header(
+    title = md("**Missing Values Analysis**"),
+    subtitle = "Data completeness across the three primary datasets"
+  ) |>
+  cols_label(
+    variable = "Variable",
+    missing_count = "Missing Values",
+    missing_percent = "Missing (%)"
+  ) |>
+  fmt_integer(
+    columns = missing_count,
+    use_seps = TRUE
+  ) |>
+  fmt_number(
+    columns = missing_percent,
+    decimals = 2,
+    pattern = "{x}%"
+  ) |>
+  data_color(
+    columns = missing_percent,
+    palette = c("#FFFFFF", "#FEE2E2", "#EF4444"),
+    domain = c(0, 100)
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    table.font.size = px(14),
+    data_row.padding = px(8),
+    row.striping.include_table_body = TRUE,
+    row_group.font.weight = "bold",
+    row_group.background.color = "#E9ECEF"
+  )
 ```
 
-### DSNY Monthly Tonnage Data
+
+
 
 ```{r}
-missing_summary(dsny_data)
-```
-
-LEAVESORGANICTONS, OTHERORGANICSTONS, XMASTREETONS, SCHOOLORGANICTONS, and RESORGANICSTONS  are missing over 85% data. MGPTONS collected is only missing less than 10% which is not as significant as the rest that are missing a lot more.
-
-### Public Recycling Bins Data
-
-```{r}
-missing_summary(public_recycling_bins)
-```
-
-### Recycling Diversion and Capture Rates
-
-```{r}
-missing_summary(recycling_capture_rates)
-```
-
-## Geographic Coverage
-
-```{r}
+#| include: false
 recycling_capture_rates |>
   group_by(Zone) |>
   summarise(
@@ -154,11 +190,13 @@ recycling_capture_rates |>
     .groups = "drop"
   )
 ```
+
 ## Cleaning DSNY Monthly Tonnage Data
 
 Column names are standardized to lowercase, the month variable is converted into a date format, and borough names are standardized to ensure consistency across datasets.
 
 ```{r}
+#| include: false
 dsny_clean <- dsny_data |>
   rename_with(str_to_lower) |>
   mutate(
@@ -174,14 +212,53 @@ dsny_clean <- dsny_data |>
 
 ## Temporal Coverage
 
+Exploring data set date range and time.
+
 ```{r}
+#| echo: false
 dsny_clean |>
   summarise(
-    first_month = min(month, na.rm = TRUE),
-    last_month = max(month, na.rm = TRUE),
+    first_month = format(min(month, na.rm = TRUE), "%B %Y"),
+    last_month = format(max(month, na.rm = TRUE), "%B %Y"),
     distinct_months = n_distinct(month, na.rm = TRUE),
     missing_mgp = sum(is.na(mgptonscollected)),
-    total_rows = n()
+    total_rows = n(),
+    missing_mgp_percent = paste0(
+      round(missing_mgp / total_rows * 100, 2),
+      "%"
+    )
+  ) |>
+  mutate(across(everything(), as.character)) |>
+  pivot_longer(
+    everything(),
+    names_to = "metric",
+    values_to = "value"
+  ) |>
+  mutate(
+    metric = recode(
+      metric,
+      first_month = "First Month",
+      last_month = "Last Month",
+      distinct_months = "Months Represented",
+      missing_mgp = "Missing MGP Observations",
+      total_rows = "Total Observations",
+      missing_mgp_percent = "Missing MGP Percentage"
+    )
+  ) |>
+  gt() |>
+  tab_header(
+    title = md("**Temporal Coverage**"),
+    subtitle = "DSNY Monthly Tonnage Data"
+  ) |>
+  cols_label(
+    metric = "Metric",
+    value = "Value"
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    table.font.size = px(14),
+    data_row.padding = px(10),
+    row.striping.include_table_body = TRUE
   )
 ```
 
@@ -190,6 +267,7 @@ dsny_clean |>
 Column names are standardized, recycling bin counts are converted into numeric values, and DSNY zones are recoded into their corresponding NYC boroughs.
 
 ```{r}
+#| include: false
 bins_clean <- public_recycling_bins |>
   rename_with(
     ~ str_replace_all(
@@ -214,73 +292,50 @@ bins_clean <- public_recycling_bins |>
     )
   )
 
+# Inspect cleaned dataset
 glimpse(bins_clean)
-```
 
-## Verify Geographic Coverage
-
-We verify that each DSNY zone has been assigned to its corresponding borough.
-
-```{r}
+# Verify zone-to-borough assignments
 bins_clean |>
   count(dsny_zone, borough)
-```
 
-We also examine the borough names available in both datasets.
-
-```{r}
+# Verify geographic consistency
 dsny_clean |>
   distinct(borough)
 
 bins_clean |>
   distinct(borough)
+
+# Identify unmapped zones
+bins_clean |>
+  filter(is.na(borough)) |>
+  count(dsny_zone)
+
+# Compare borough coverage
+setdiff(dsny_clean$borough, bins_clean$borough)
+setdiff(bins_clean$borough, dsny_clean$borough)
 ```
 
-## District Identifier Compatibility
+## Standardizing District Identifiers
+
+Both data sets are standardized to enable the joining borough and district numbers easily. 
 
 ```{r}
-
-dsny_clean |>
-  distinct(borough, borough_id, communitydistrict) |>
-  arrange(borough, communitydistrict) |>
-  print(n = Inf)
-```
-
-```{r}
-
+#| include: false
+# Standardize DSNY monthly tonnage district identifiers
 dsny_clean <- dsny_clean |>
   mutate(
-    district_id = paste0(borough_id, communitydistrict)
-  )
-
-dsny_clean |>
-  distinct(borough, communitydistrict, district_id) |>
-  arrange(district_id) |>
-  print(n = Inf)
-```
-
-```{r}
-dsny_clean |>
-  summarise(
-    distinct_districts = n_distinct(district_id),
-    missing_district_ids = sum(is.na(district_id))
-  )
-```
-
-```{r}
-dsny_clean |>
-  summarise(
-    distinct_districts = n_distinct(district_id),
-    missing_district_ids = sum(
-      is.na(district_id) |
-      str_detect(district_id, "NA")
+    district_id = if_else(
+      is.na(borough_id) | is.na(communitydistrict),
+      NA_character_,
+      paste0(
+        borough_id,
+        str_pad(communitydistrict, width = 2, pad = "0")
+      )
     )
   )
-```
 
-## Standardizing Capture Rate District Identifiers
-
-```{r}
+# Standardize recycling capture rate district identifiers
 capture_rates_clean <- recycling_capture_rates |>
   mutate(
     borough_id = case_when(
@@ -292,11 +347,19 @@ capture_rates_clean <- recycling_capture_rates |>
       TRUE ~ NA_real_
     ),
     communitydistrict = str_extract(District, "[0-9]{2}$"),
-    district_id = paste0(borough_id, communitydistrict)
+    district_id = if_else(
+      is.na(borough_id) | is.na(communitydistrict),
+      NA_character_,
+      paste0(borough_id, communitydistrict)
+    )
   )
-```
 
-```{r}
+# Inspect standardized district identifiers
+dsny_clean |>
+  distinct(borough, communitydistrict, district_id) |>
+  arrange(district_id) |>
+  print(n = Inf)
+
 capture_rates_clean |>
   distinct(Zone, District, district_id) |>
   arrange(district_id) |>
@@ -304,18 +367,51 @@ capture_rates_clean |>
 ```
 
 ```{r}
-capture_rates_clean |>
-  summarise(
-    distinct_districts = n_distinct(district_id),
-    missing_district_ids = sum(
-      is.na(borough_id) | is.na(communitydistrict)
-    )
+#| echo: false
+tibble(
+  dataset = c(
+    "DSNY Monthly Tonnage",
+    "Recycling Capture Rates"
+  ),
+  distinct_districts = c(
+    n_distinct(dsny_clean$district_id, na.rm = TRUE),
+    n_distinct(capture_rates_clean$district_id, na.rm = TRUE)
+  ),
+  missing_ids = c(
+    sum(is.na(dsny_clean$district_id)),
+    sum(is.na(capture_rates_clean$district_id))
+  )
+) |>
+  gt() |>
+  tab_header(
+    title = md("**District Identifier Validation**"),
+    subtitle = "Geographic compatibility before dataset integration"
+  ) |>
+  cols_label(
+    dataset = "Dataset",
+    distinct_districts = "Unique District IDs",
+    missing_ids = "Missing District IDs"
+  ) |>
+  fmt_integer(
+    columns = c(distinct_districts, missing_ids),
+    use_seps = TRUE
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    table.font.size = px(14),
+    data_row.padding = px(10),
+    row.striping.include_table_body = TRUE
   )
 ```
 
+Searched for unique and missing district identifiers to discover any potential issues before merging the data sets.
+
 ## Validating District Matches
 
+The first anti_join() identifies districts in the tonnage dataset that are not in the capture rate dataset. The second checks the opposite.
+
 ```{r}
+#| include: false
 dsny_clean |>
   distinct(district_id) |>
   anti_join(
@@ -327,6 +423,7 @@ dsny_clean |>
 ```
 
 ```{r}
+#| include: false
 capture_rates_clean |>
   distinct(district_id) |>
   anti_join(
@@ -337,8 +434,10 @@ capture_rates_clean |>
 ```
 ## Converting Fiscal Dates to Calendar Dates
 
-```{r}
+Converted the fiscal dates into calendar dates so that recycling collection and capture rates could be compared within the same month.
 
+```{r}
+#| include: false
 capture_rates_clean <- capture_rates_clean |>
   mutate(
     calendar_year = if_else(
@@ -359,6 +458,10 @@ capture_rates_clean <- capture_rates_clean |>
       )
     )
   )
+```
+
+```{r}
+#| echo: false
 
 capture_rates_clean |>
   distinct(
@@ -368,23 +471,50 @@ capture_rates_clean |>
     month
   ) |>
   arrange(month) |>
-  print(n = Inf)
+  head(12) |>
+  gt() |>
+  tab_header(
+    title = md("**Fiscal to Calendar Date Conversion**"),
+    subtitle = "Fiscal year 2016"
+  ) |>
+  cols_label(
+    `Fiscal Year` = "Fiscal Year",
+    `Fiscal Month Number` = "Fiscal Month",
+    `Month Name` = "Month",
+    month = "Calendar Date"
+  ) |>
+  fmt_date(
+    columns = month,
+    date_style = "yMMMM"
+  ) |>
+  tab_style(
+    style = cell_fill(color = "#E8F0FE"),
+    locations = cells_body(columns = month)
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    row.striping.include_table_body = TRUE,
+    table.font.size = px(14),
+    data_row.padding = px(8)
+  )
 ```
-
 ## Validating District-Month Uniqueness
 
-```{r}
+Before combining the datasets, I checked for duplicate observations to ensure that recycling collection and capture rates could be matched without double counting.
 
+
+```{r}
+#| include: false
 capture_rates_clean |>
   count(district_id, month) |>
   filter(n > 1)
 ```
 
 
-
 ## Preparing Community District Identifiers for Mapping
 
 ```{r}
+#| include: false
 dsny_clean <- dsny_clean |>
   mutate(
     map_district_id = borough_id * 100 +
@@ -393,6 +523,7 @@ dsny_clean <- dsny_clean |>
 ```
 
 ```{r}
+#| include: false
 bins_clean <- bins_clean |>
   mutate(
     borough_id = case_when(
@@ -411,6 +542,7 @@ bins_clean <- bins_clean |>
 ```
 
 ```{r}
+#| include: false
 bins_clean |>
   distinct(
     borough,
@@ -421,7 +553,10 @@ bins_clean |>
   print(n = Inf)
 ```
 
+Created a common geographic identifier by combining borough and community district numbers. This allows me to connect both datasets to the city's community district boundaries.
+
 ```{r}
+#| include: false
 bins_by_district <- bins_clean |>
   group_by(borough, map_district_id) |>
   summarise(
@@ -433,7 +568,11 @@ bins_by_district
 
 ```
 
+I calculated the total number of public MGP recycling bins and the cumulative amount of MGP collected in each district from June 2012 to August 2026. I also prepared district boundaries for data illustrations.
+
+
 ```{r}
+#| include: false
 mgp_by_district <- dsny_clean |>
   filter(
     month >= as.Date("2012-06-01"),
@@ -453,6 +592,7 @@ mgp_by_district
 
 
 ```{r}
+#| include: false
 nyc_districts <- nyc_districts |>
   mutate(
     map_district_id = as.integer(boro_cd)
@@ -462,17 +602,17 @@ nyc_districts <- nyc_districts |>
   ) |>
   st_transform(crs = 2263)
 
-glimpse(nyc_districts)
 ```
-
 
 
 # Data Integration and Validation
 
+Recycling collection totals tell us how much material is collected, but capture rates help us understand how effectively we are recycling.
+
 ## Joining MGP Tonnage and Capture Rates
 
 ```{r}
-
+#| output: false
 mgp_district_combined <- capture_rates_clean |>
   select(
     district_id,
@@ -492,13 +632,14 @@ mgp_district_combined <- capture_rates_clean |>
     by = c("district_id", "month"),
     relationship = "one-to-one"
   )
-
-head(mgp_district_combined)
 ```
 
 ## Validating the Join
 
+After joining the datasets, I checked how many districts and months were represented and whether any important information was missing.
+
 ```{r}
+#| echo: false
 mgp_district_combined |>
   summarise(
     total_observations = n(),
@@ -507,33 +648,68 @@ mgp_district_combined |>
     missing_borough = sum(is.na(borough)),
     missing_tonnage = sum(is.na(mgptonscollected)),
     missing_capture_rate = sum(is.na(mgp_capture_rate))
+  ) |>
+  pivot_longer(
+    everything(),
+    names_to = "metric",
+    values_to = "value"
+  ) |>
+  mutate(
+    metric = recode(
+      metric,
+      total_observations = "Total Observations",
+      distinct_districts = "Community Districts",
+      distinct_months = "Months Represented",
+      missing_borough = "Missing Boroughs",
+      missing_tonnage = "Missing Tonnage Values",
+      missing_capture_rate = "Missing Capture Rates"
+    )
+  ) |>
+  gt() |>
+  tab_header(
+    title = md("**Combined Dataset Validation**"),
+    subtitle = "MGP collection and capture rate integration"
+  ) |>
+  cols_label(
+    metric = "Validation Metric",
+    value = "Count"
+  ) |>
+  fmt_integer(
+    columns = value,
+    use_seps = TRUE
+  ) |>
+  tab_options(
+    table.width = pct(100),
+    row.striping.include_table_body = TRUE,
+    table.font.size = px(14),
+    data_row.padding = px(8)
   )
 ```
 
-
 ## Joining Data to Community District Boundaries
 
+Connected both datasets to their corresponding community district boundaries to visualize geographic patterns that may not be as noticeable when looking at individual tables.
+
 ```{r}
+#| include: false
 nyc_bins_map <- nyc_districts |>
   left_join(
     bins_by_district,
     by = "map_district_id"
   )
-
-glimpse(nyc_bins_map)
 ```
 
 ```{r}
+#| include: false
 nyc_mgp_map <- nyc_districts |>
   left_join(
     mgp_by_district,
     by = "map_district_id"
   )
-
-glimpse(nyc_mgp_map)
 ```
 
 ```{r}
+#| include: false
 nyc_bins_map |>
   st_drop_geometry() |>
   summarise(
@@ -547,6 +723,7 @@ nyc_bins_map |>
 ```
 
 ```{r}
+#| include: false
 nyc_mgp_map |>
   st_drop_geometry() |>
   summarise(
@@ -560,8 +737,6 @@ nyc_mgp_map |>
     )
   )
 ```
-
-
 
 # Exploratory Data Analysis
 
@@ -2188,4 +2363,3 @@ influenced historical collection totals.
 
 # Conclusion
 
-# References
