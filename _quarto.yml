@@ -18,15 +18,14 @@ website:
       - text: Mini-Projects
         menu:
           - href: mp01.qmd
-            text: Mini-Project 1
+            text: Mini-Project 01
           - href: mp02.qmd
-            text: Mini-Project 2
+            text: Mini-Project 02
           - href: mp03.qmd
-            text: Mini-Project 3
+            text: Mini-Project 03
           - href: individual_report.qmd
             text: Individual-Report
             
-
 format:
   html:
     theme: cosmo
